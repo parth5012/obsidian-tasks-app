@@ -1,0 +1,308 @@
+package dev.parth.tasks
+
+import android.app.Application
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.parth.tasks.data.DateKind
+import dev.parth.tasks.data.LineEdit
+import dev.parth.tasks.data.MarkdownFile
+import dev.parth.tasks.data.Priority
+import dev.parth.tasks.data.Task
+import dev.parth.tasks.data.TaskSource
+import dev.parth.tasks.data.TaskStatus
+import dev.parth.tasks.data.TasksEditor
+import dev.parth.tasks.data.TasksParser
+import dev.parth.tasks.data.VaultDiscovery
+import dev.parth.tasks.data.VaultRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+
+enum class TaskFilter(val label: String) {
+    ALL("All"),
+    INBOX("Inbox"),
+    TODAY("Today"),
+    UPCOMING("Upcoming"),
+    OVERDUE("Overdue"),
+    DONE("Done")
+}
+
+data class UiState(
+    val loading: Boolean = true,
+    val tasks: List<Task> = emptyList(),
+    val filter: TaskFilter = TaskFilter.ALL,
+    val search: String = "",
+    val project: String? = null,
+    val sourceName: String? = null,
+    val sourceDetail: String? = null,
+    val hasSource: Boolean = false,
+    val needsAllFilesAccess: Boolean = false,
+    val allFilesAccessGranted: Boolean = false,
+    val defaultTag: String = "#todo",
+    val message: String? = null,
+    val mdFiles: List<MarkdownFile>? = null,
+    val vaultUri: Uri? = null,
+    val vaultName: String? = null
+) {
+    val visibleTasks: List<Task>
+        get() {
+            val today = LocalDate.now()
+            val query = search.trim()
+            return tasks.asSequence()
+                .filter { task ->
+                    when (filter) {
+                        TaskFilter.ALL -> !task.isCompleted
+                        TaskFilter.INBOX -> !task.isCompleted && task.relevantDate == null
+                        TaskFilter.TODAY -> !task.isCompleted && task.relevantDate == today
+                        TaskFilter.UPCOMING -> !task.isCompleted && (task.relevantDate?.isAfter(today) == true)
+                        TaskFilter.OVERDUE -> !task.isCompleted && (task.relevantDate?.isBefore(today) == true)
+                        TaskFilter.DONE -> task.isCompleted
+                    }
+                }
+                .filter { task -> project == null || task.tags.contains(project) }
+                .filter { task ->
+                    query.isEmpty() ||
+                        task.title.contains(query, ignoreCase = true) ||
+                        task.tags.any { it.contains(query, ignoreCase = true) }
+                }
+                .sortedWith(
+                    compareBy<Task>(
+                        { it.relevantDate ?: LocalDate.MAX },
+                        { it.priority.sortOrder },
+                        { it.lineIndex }
+                    )
+                )
+                .toList()
+        }
+
+    /** Project tags from open tasks, most used first. */
+    val projectTags: List<String>
+        get() = tasks.asSequence()
+            .filter { !it.isCompleted }
+            .flatMap { it.tags.asSequence() }
+            .filter { it != "#todo" }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(12)
+            .toList()
+
+    fun tasksOn(date: LocalDate): List<Task> =
+        tasks.filter { !it.isCompleted && it.dates.contains(date) }
+            .sortedWith(compareBy({ it.priority.sortOrder }, { it.lineIndex }))
+
+    /** Number of tasks that would show under [filter] with the current search/project. */
+    fun countFor(filter: TaskFilter): Int {
+        val today = LocalDate.now()
+        val query = search.trim()
+        return tasks.count { task ->
+            val matchesFilter = when (filter) {
+                TaskFilter.ALL -> !task.isCompleted
+                TaskFilter.INBOX -> !task.isCompleted && task.relevantDate == null
+                TaskFilter.TODAY -> !task.isCompleted && task.relevantDate == today
+                TaskFilter.UPCOMING -> !task.isCompleted && (task.relevantDate?.isAfter(today) == true)
+                TaskFilter.OVERDUE -> !task.isCompleted && (task.relevantDate?.isBefore(today) == true)
+                TaskFilter.DONE -> task.isCompleted
+            }
+            matchesFilter &&
+                (project == null || task.tags.contains(project)) &&
+                (query.isEmpty() || task.title.contains(query, true) || task.tags.any { it.contains(query, true) })
+        }
+    }
+}
+
+class TasksViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val repo = VaultRepository(app)
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var autoDetectTried = false
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            val hasAccess = VaultDiscovery.hasAllFilesAccess()
+            val canRequest = VaultDiscovery.canRequestAllFilesAccess()
+            _state.update {
+                it.copy(
+                    loading = true,
+                    needsAllFilesAccess = canRequest && !hasAccess && !it.hasSource,
+                    allFilesAccessGranted = hasAccess,
+                    vaultUri = repo.vaultUri(),
+                    vaultName = repo.vaultName(),
+                    defaultTag = repo.defaultTag()
+                )
+            }
+
+            val source = withContext(Dispatchers.IO) {
+                var current = repo.source()
+                if (current == null && hasAccess && !autoDetectTried) {
+                    autoDetectTried = true
+                    val found = runCatching { VaultDiscovery.discover() }.getOrNull()
+                    if (found != null) {
+                        repo.saveDirectSource(found.taskFile)
+                        found.globalFilter?.let(repo::saveDefaultTag)
+                        current = TaskSource.Direct(found.taskFile)
+                    }
+                }
+                current
+            }
+
+            if (source == null) {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        hasSource = false,
+                        sourceName = null,
+                        sourceDetail = null,
+                        tasks = emptyList(),
+                        defaultTag = repo.defaultTag()
+                    )
+                }
+                return@launch
+            }
+
+            runCatching {
+                withContext(Dispatchers.IO) { TasksParser.parseFile(repo.read(source)) }
+            }.onSuccess { tasks ->
+                _state.update {
+                    it.copy(
+                        tasks = tasks,
+                        loading = false,
+                        hasSource = true,
+                        sourceName = source.displayName,
+                        sourceDetail = source.detail,
+                        needsAllFilesAccess = false
+                    )
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        hasSource = true,
+                        sourceName = source.displayName,
+                        sourceDetail = source.detail,
+                        message = e.message ?: "Failed to read task file"
+                    )
+                }
+            }
+        }
+    }
+
+    fun rescanVault() {
+        autoDetectTried = false
+        refresh()
+    }
+
+    fun setFilter(filter: TaskFilter) = _state.update { it.copy(filter = filter) }
+    fun setSearch(text: String) = _state.update { it.copy(search = text) }
+    fun setProject(tag: String?) = _state.update { it.copy(project = if (it.project == tag) null else tag) }
+
+    fun toggleDone(task: Task) {
+        val today = LocalDate.now()
+        val edit = LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.toggleDone(line, today) }
+        val next = if (task.status == TaskStatus.TODO) TasksEditor.nextOccurrence(task, today) else null
+        apply(listOf(edit), appendLine = next)
+    }
+
+    fun saveTask(
+        original: Task,
+        title: String,
+        due: LocalDate?,
+        scheduled: LocalDate?,
+        start: LocalDate?,
+        priority: Priority
+    ) {
+        val edit = LineEdit(original.raw, original.lineIndex) { line ->
+            var out = TasksEditor.setTitle(line, title)
+            out = TasksEditor.setDate(out, DateKind.DUE, due)
+            out = TasksEditor.setDate(out, DateKind.SCHEDULED, scheduled)
+            out = TasksEditor.setDate(out, DateKind.START, start)
+            out = TasksEditor.setPriority(out, priority)
+            out
+        }
+        apply(listOf(edit))
+    }
+
+    fun deleteTask(task: Task) = apply(listOf(LineEdit(task.raw, task.lineIndex) { null }))
+
+    fun addTask(title: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    repo.applyEdits(
+                        source,
+                        appendLine = TasksEditor.composeNewTask(title, repo.defaultTag())
+                    )
+                }
+            }.onSuccess {
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Failed to add task") }
+            }
+        }
+    }
+
+    private fun apply(edits: List<LineEdit>, appendLine: String? = null) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    repo.applyEdits(source, edits, appendLine)
+                }
+            }.onSuccess {
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Failed to save") }
+                refresh()
+            }
+        }
+    }
+
+    fun chooseVault(uri: Uri) {
+        val name = DocumentFile.fromTreeUri(getApplication(), uri)?.name
+        repo.saveVault(uri, name)
+        repo.clearDirectSource()
+        _state.update { it.copy(hasSource = false) }
+        refresh()
+    }
+
+    fun openFilePicker() {
+        val vault = repo.vaultUri() ?: return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.listMarkdownFiles(vault) } }
+                .onSuccess { files -> _state.update { it.copy(mdFiles = files) } }
+                .onFailure { e -> _state.update { it.copy(message = e.message ?: "Failed to list vault") } }
+        }
+    }
+
+    fun closeFilePicker() = _state.update { it.copy(mdFiles = null) }
+
+    fun chooseTaskFile(file: MarkdownFile) {
+        repo.saveSafSource(file.uri, file.relativePath)
+        _state.update { it.copy(mdFiles = null) }
+        refresh()
+    }
+
+    fun setDefaultTag(tag: String) {
+        repo.saveDefaultTag(tag)
+        _state.update { it.copy(defaultTag = tag) }
+    }
+
+    fun clearMessage() = _state.update { it.copy(message = null) }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tasks</string>
+    <string name="widget_title">Tasks</string>
+    <string name="widget_refresh">Refresh</string>
+    <string name="widget_counts">%1$d today · %2$d overdue · %3$d open</string>
+    <string name="widget_empty">All clear</string>
+    <string name="widget_no_source">Open Tasks to connect your vault</string>
+</resources>

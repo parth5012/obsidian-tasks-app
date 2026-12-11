@@ -1,0 +1,686 @@
+package dev.parth.tasks.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.parth.tasks.TaskFilter
+import dev.parth.tasks.TasksViewModel
+import dev.parth.tasks.UiState
+import dev.parth.tasks.data.MarkdownFile
+import dev.parth.tasks.data.Task
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+private val SHORT_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d")
+
+@Composable
+fun TasksApp(vm: TasksViewModel = viewModel()) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var detailTask by remember { mutableStateOf<Task?>(null) }
+
+    LaunchedEffect(state.message) {
+        val message = state.message
+        if (message != null) {
+            // The snackbar is transient; the persistent error banner in MainScreen
+            // stays until the user dismisses it, so a failed save is never silent.
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refresh() }
+
+    val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.chooseVault(uri)
+    }
+    val settingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.refresh()
+    }
+    val chooseVault: () -> Unit = { treeLauncher.launch(state.vaultUri) }
+    val grantAccess: () -> Unit = {
+        val intent = allFilesAccessIntent(context)
+        if (context.packageManager.resolveActivity(intent, 0) != null) settingsLauncher.launch(intent)
+    }
+
+    if (showSettings) {
+        SettingsScreen(
+            state = state,
+            onBack = { showSettings = false },
+            onChooseVault = chooseVault,
+            onChooseFile = vm::openFilePicker,
+            onRescan = vm::rescanVault,
+            onDefaultTagChange = vm::setDefaultTag
+        )
+    } else {
+        MainScreen(
+            state = state,
+            snackbarHostState = snackbarHostState,
+            onRefresh = vm::refresh,
+            onFilter = vm::setFilter,
+            onSearch = vm::setSearch,
+            onProject = vm::setProject,
+            onToggle = vm::toggleDone,
+            onOpenTask = { detailTask = it },
+            onAdd = vm::addTask,
+            onSettings = { showSettings = true },
+            onGrantAccess = grantAccess,
+            onChooseVault = chooseVault,
+            onChooseFile = vm::openFilePicker,
+            onRescan = vm::rescanVault,
+            onDismissMessage = vm::clearMessage
+        )
+    }
+
+    state.mdFiles?.let { files ->
+        FilePickerDialog(files = files, onDismiss = vm::closeFilePicker, onPick = vm::chooseTaskFile)
+    }
+
+    detailTask?.let { task ->
+        TaskDetailSheet(
+            task = task,
+            onDismiss = { detailTask = null },
+            onSave = { title, due, scheduled, start, priority ->
+                vm.saveTask(task, title, due, scheduled, start, priority)
+                detailTask = null
+            },
+            onDelete = {
+                vm.deleteTask(task)
+                detailTask = null
+            }
+        )
+    }
+}
+
+private fun allFilesAccessIntent(context: Context): Intent =
+    Intent(
+        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.parse("package:${context.packageName}")
+    )
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainScreen(
+    state: UiState,
+    snackbarHostState: SnackbarHostState,
+    onRefresh: () -> Unit,
+    onFilter: (TaskFilter) -> Unit,
+    onSearch: (String) -> Unit,
+    onProject: (String?) -> Unit,
+    onToggle: (Task) -> Unit,
+    onOpenTask: (Task) -> Unit,
+    onAdd: (String) -> Unit,
+    onSettings: () -> Unit,
+    onGrantAccess: () -> Unit,
+    onChooseVault: () -> Unit,
+    onChooseFile: () -> Unit,
+    onRescan: () -> Unit,
+    onDismissMessage: () -> Unit
+) {
+    var calendarMode by rememberSaveable { mutableStateOf(false) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("Tasks", fontWeight = FontWeight.SemiBold)
+                        state.sourceName?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    if (state.hasSource) {
+                        IconButton(onClick = { calendarMode = !calendarMode }) {
+                            Icon(
+                                if (calendarMode) Icons.AutoMirrored.Filled.List else Icons.Default.DateRange,
+                                contentDescription = if (calendarMode) "List view" else "Calendar view"
+                            )
+                        }
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                    IconButton(onClick = onSettings) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (state.hasSource) QuickAddBar(onAdd = onAdd)
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+        ) {
+            FilterRow(selected = state.filter, onSelect = onFilter, countFor = state::countFor)
+            state.message?.let { message ->
+                ErrorBanner(message = message, onDismiss = onDismissMessage)
+            }
+            if (state.hasSource) {
+                if (state.projectTags.isNotEmpty()) ProjectRow(state.projectTags, state.project, onProject)
+                SearchField(state.search, onSearch)
+            }
+            when {
+                state.hasSource && state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+
+                state.hasSource && calendarMode -> TaskCalendar(state = state, onToggle = onToggle, onOpenTask = onOpenTask)
+
+                state.hasSource && state.visibleTasks.isEmpty() -> EmptyState(state.filter)
+
+                state.hasSource -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    items(state.visibleTasks, key = { it.lineIndex }) { task ->
+                        TaskRow(task = task, onToggle = { onToggle(task) }, onClick = { onOpenTask(task) })
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                }
+
+                state.needsAllFilesAccess -> GrantAccessCard(onGrantAccess)
+
+                else -> SetupCard(
+                    title = "No task file found",
+                    body = "No Obsidian vault with tasks was detected automatically. Scan again, or pick your vault folder manually.",
+                    onRescan = onRescan,
+                    onChooseVault = onChooseVault
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss error")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterRow(selected: TaskFilter, onSelect: (TaskFilter) -> Unit, countFor: (TaskFilter) -> Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        TaskFilter.entries.forEach { filter ->
+            val count = countFor(filter)
+            FilterChip(
+                selected = filter == selected,
+                onClick = { onSelect(filter) },
+                label = { Text(if (count > 0) "${filter.label} $count" else filter.label) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProjectRow(tags: List<String>, selected: String?, onSelect: (String?) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        tags.forEach { tag ->
+            FilterChip(
+                selected = tag == selected,
+                onClick = { onSelect(tag) },
+                label = { Text(tag) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchField(value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        placeholder = { Text("Search tasks") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+            if (value.isNotEmpty()) {
+                IconButton(onClick = { onChange("") }) {
+                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(24.dp),
+        textStyle = MaterialTheme.typography.bodyMedium
+    )
+}
+
+@Composable
+internal fun TaskRow(task: Task, onToggle: () -> Unit, onClick: () -> Unit) {
+    val today = LocalDate.now()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(
+                start = (8 + (task.indent / 2).coerceAtMost(4) * 12).dp,
+                end = 16.dp,
+                top = 4.dp,
+                bottom = 4.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = task.isCompleted, onCheckedChange = { onToggle() })
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = task.title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textDecoration = if (task.isCompleted) TextDecoration.LineThrough else null,
+                color = if (task.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+            )
+            if (task.due != null || task.scheduled != null || task.start != null || task.priority.emoji != null || task.recurrence != null || task.tags.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    task.due?.let { date ->
+                        MetaChip(
+                            label = "📅 ${date.format(SHORT_DATE)}",
+                            color = if (!task.isCompleted && date.isBefore(today)) MaterialTheme.colorScheme.errorContainer else null
+                        )
+                    }
+                    task.scheduled?.let { date ->
+                        MetaChip(
+                            label = "⏳ ${date.format(SHORT_DATE)}",
+                            color = if (!task.isCompleted && date.isBefore(today)) MaterialTheme.colorScheme.errorContainer else null
+                        )
+                    }
+                    task.start?.let { MetaChip("🛫 ${it.format(SHORT_DATE)}") }
+                    task.priority.emoji?.let { MetaChip(it) }
+                    task.recurrence?.let { MetaChip("🔁 $it") }
+                    task.tags.take(3).forEach { MetaChip(it, color = MaterialTheme.colorScheme.secondaryContainer) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaChip(label: String, color: Color? = null) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color ?: MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun QuickAddBar(onAdd: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val submit = {
+        if (text.isNotBlank()) {
+            onAdd(text)
+            text = ""
+        }
+    }
+    Surface(tonalElevation = 3.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Add a task") },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() })
+            )
+            Spacer(Modifier.width(8.dp))
+            FilledIconButton(onClick = submit, enabled = text.isNotBlank()) {
+                Icon(Icons.Default.Add, contentDescription = "Add task")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GrantAccessCard(onGrantAccess: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Allow file access", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Tasks needs \"All files access\" to find your Obsidian vault and read its settings on its own. Nothing leaves your phone.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(4.dp))
+        Button(onClick = onGrantAccess) { Text("Open settings") }
+    }
+}
+
+@Composable
+private fun SetupCard(title: String, body: String, onRescan: () -> Unit, onChooseVault: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onRescan) { Text("Scan again") }
+            OutlinedButton(onClick = onChooseVault) { Text("Choose folder") }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(filter: TaskFilter) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("Nothing here", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            when (filter) {
+                TaskFilter.ALL -> "No open tasks in this file."
+                TaskFilter.INBOX -> "Inbox is empty. Everything has a date."
+                TaskFilter.TODAY -> "Nothing due or scheduled today."
+                TaskFilter.UPCOMING -> "Nothing scheduled ahead."
+                TaskFilter.OVERDUE -> "Nothing overdue. Nice."
+                TaskFilter.DONE -> "Nothing completed yet."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(
+    state: UiState,
+    onBack: () -> Unit,
+    onChooseVault: () -> Unit,
+    onChooseFile: () -> Unit,
+    onRescan: () -> Unit,
+    onDefaultTagChange: (String) -> Unit
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            SettingsRow(
+                label = "Task file",
+                value = state.sourceName ?: "Not set",
+                detail = state.sourceDetail,
+                action = if (state.allFilesAccessGranted) "Rescan vault" else null,
+                onClick = onRescan
+            )
+            SettingsRow(
+                label = "Vault folder (manual)",
+                value = state.vaultName ?: "Not set",
+                detail = null,
+                action = "Choose folder",
+                onClick = onChooseVault
+            )
+            SettingsRow(
+                label = "Task file (manual)",
+                value = "Pick a markdown file inside the vault",
+                detail = null,
+                action = "Choose file",
+                onClick = onChooseFile
+            )
+            OutlinedTextField(
+                value = state.defaultTag,
+                onValueChange = onDefaultTagChange,
+                label = { Text("Default tag for new tasks") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "Backups of the task file are kept in the app's private storage, last 10 versions.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    label: String,
+    value: String,
+    detail: String?,
+    action: String?,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodyLarge)
+            detail?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (action != null) {
+                TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 0.dp)) { Text(action) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilePickerDialog(files: List<MarkdownFile>, onDismiss: () -> Unit, onPick: (MarkdownFile) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val filtered = files.filter { it.relativePath.contains(query, ignoreCase = true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose task file") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Filter files") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(filtered, key = { it.uri.toString() }) { file ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(file) }
+                                .padding(horizontal = 4.dp, vertical = 10.dp)
+                        ) {
+                            Text(file.name, style = MaterialTheme.typography.bodyLarge)
+                            if (file.relativePath != file.name) {
+                                Text(
+                                    file.relativePath.substringBeforeLast("/"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (filtered.isEmpty()) {
+                        item {
+                            Text(
+                                "No markdown files match.",
+                                modifier = Modifier.padding(16.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
