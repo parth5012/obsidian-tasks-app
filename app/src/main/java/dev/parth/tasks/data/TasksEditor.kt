@@ -72,6 +72,21 @@ object TasksEditor {
         return "- [ ] $prefix${title.trim()}"
     }
 
+    /** Work-state tags this app manages; only one is kept at a time. */
+    val WORK_TAGS = listOf("#working", "#review")
+
+    /**
+     * Replace the work-state tag (`#working` / `#review`) on a line.
+     * Pass null to clear it. Other tags and metadata are preserved.
+     */
+    fun setWorkTag(line: String, tag: String?): String = editCore(line) { m ->
+        var rest = WORK_TAGS.fold(m.groupValues[4]) { acc, t ->
+            Regex("""\s*${Regex.escape(t)}(?=\s|$)""").replace(acc, "")
+        }.trimEnd()
+        if (tag != null) rest = "$rest $tag"
+        m.groupValues[1] + m.groupValues[2] + m.groupValues[3] + rest
+    }
+
     // ---- recurrence -------------------------------------------------------
 
     private val RECURRENCE_RULE =

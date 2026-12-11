@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import dev.parth.tasks.data.DateKind
 import dev.parth.tasks.data.LineEdit
 import dev.parth.tasks.data.MarkdownFile
+import dev.parth.tasks.data.NotesRepository
 import dev.parth.tasks.data.Priority
 import dev.parth.tasks.data.Task
 import dev.parth.tasks.data.TaskSource
@@ -31,6 +32,8 @@ enum class TaskFilter(val label: String) {
     TODAY("Today"),
     UPCOMING("Upcoming"),
     OVERDUE("Overdue"),
+    WORKING("Working"),
+    REVIEW("Review"),
     DONE("Done")
 }
 
@@ -49,7 +52,10 @@ data class UiState(
     val message: String? = null,
     val mdFiles: List<MarkdownFile>? = null,
     val vaultUri: Uri? = null,
-    val vaultName: String? = null
+    val vaultName: String? = null,
+    val notesSection: NotesRepository.Section? = null,
+    val notes: List<NotesRepository.Note> = emptyList(),
+    val notesLoading: Boolean = false
 ) {
     val visibleTasks: List<Task>
         get() {
@@ -63,6 +69,8 @@ data class UiState(
                         TaskFilter.TODAY -> !task.isCompleted && task.relevantDate == today
                         TaskFilter.UPCOMING -> !task.isCompleted && (task.relevantDate?.isAfter(today) == true)
                         TaskFilter.OVERDUE -> !task.isCompleted && (task.relevantDate?.isBefore(today) == true)
+                        TaskFilter.WORKING -> !task.isCompleted && task.tags.contains("#working")
+                        TaskFilter.REVIEW -> !task.isCompleted && task.tags.contains("#review")
                         TaskFilter.DONE -> task.isCompleted
                     }
                 }
@@ -111,6 +119,8 @@ data class UiState(
                 TaskFilter.TODAY -> !task.isCompleted && task.relevantDate == today
                 TaskFilter.UPCOMING -> !task.isCompleted && (task.relevantDate?.isAfter(today) == true)
                 TaskFilter.OVERDUE -> !task.isCompleted && (task.relevantDate?.isBefore(today) == true)
+                TaskFilter.WORKING -> !task.isCompleted && task.tags.contains("#working")
+                TaskFilter.REVIEW -> !task.isCompleted && task.tags.contains("#review")
                 TaskFilter.DONE -> task.isCompleted
             }
             matchesFilter &&
@@ -123,6 +133,7 @@ data class UiState(
 class TasksViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repo = VaultRepository(app)
+    private val notesRepo = NotesRepository(app)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -218,6 +229,22 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         apply(listOf(edit), appendLine = next)
     }
 
+    /** Set or clear the work-state tag (#working / #review) on a task. */
+    fun setWorkTag(task: Task, tag: String?) {
+        apply(listOf(LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.setWorkTag(line, tag) }))
+    }
+
+    /** Move a task's primary date (due, else scheduled, else start) to [date]. */
+    fun rescheduleTask(task: Task, date: LocalDate) {
+        val kind = when {
+            task.due != null -> DateKind.DUE
+            task.scheduled != null -> DateKind.SCHEDULED
+            task.start != null -> DateKind.START
+            else -> DateKind.DUE
+        }
+        apply(listOf(LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.setDate(line, kind, date) }))
+    }
+
     fun saveTask(
         original: Task,
         title: String,
@@ -305,4 +332,43 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearMessage() = _state.update { it.copy(message = null) }
+
+    // ---- notes (Ideas / Research) ------------------------------------------
+
+    fun openNotes(section: NotesRepository.Section) {
+        _state.update { it.copy(notesSection = section, notesLoading = true) }
+        loadNotes(section)
+    }
+
+    fun closeNotes() = _state.update { it.copy(notesSection = null, notes = emptyList()) }
+
+    fun addNote(text: String) {
+        val section = _state.value.notesSection ?: return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { notesRepo.add(section, text) } }
+                .onFailure { e -> _state.update { it.copy(message = e.message ?: "Failed to add note") } }
+            loadNotes(section)
+        }
+    }
+
+    fun deleteNote(note: NotesRepository.Note) {
+        val section = _state.value.notesSection ?: return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { notesRepo.delete(section, note) } }
+                .onFailure { e -> _state.update { it.copy(message = e.message ?: "Failed to delete note") } }
+            loadNotes(section)
+        }
+    }
+
+    private fun loadNotes(section: NotesRepository.Section) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { notesRepo.load(section) } }
+                .onSuccess { notes ->
+                    _state.update { if (it.notesSection == section) it.copy(notes = notes, notesLoading = false) else it }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(notesLoading = false, message = e.message ?: "Failed to load notes") }
+                }
+        }
+    }
 }

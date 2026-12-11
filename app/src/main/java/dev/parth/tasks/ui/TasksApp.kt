@@ -6,7 +6,9 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -42,6 +45,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -82,6 +87,7 @@ import dev.parth.tasks.TaskFilter
 import dev.parth.tasks.TasksViewModel
 import dev.parth.tasks.UiState
 import dev.parth.tasks.data.MarkdownFile
+import dev.parth.tasks.data.NotesRepository
 import dev.parth.tasks.data.Task
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -119,7 +125,15 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
         if (context.packageManager.resolveActivity(intent, 0) != null) settingsLauncher.launch(intent)
     }
 
-    if (showSettings) {
+    if (state.notesSection != null) {
+        NotesScreen(
+            section = state.notesSection!!,
+            notes = state.notes,
+            onAdd = vm::addNote,
+            onDelete = vm::deleteNote,
+            onBack = vm::closeNotes
+        )
+    } else if (showSettings) {
         SettingsScreen(
             state = state,
             onBack = { showSettings = false },
@@ -144,7 +158,10 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onChooseVault = chooseVault,
             onChooseFile = vm::openFilePicker,
             onRescan = vm::rescanVault,
-            onDismissMessage = vm::clearMessage
+            onDismissMessage = vm::clearMessage,
+            onWorkTag = vm::setWorkTag,
+            onOpenNotes = vm::openNotes,
+            onReschedule = vm::rescheduleTask
         )
     }
 
@@ -191,9 +208,13 @@ private fun MainScreen(
     onChooseVault: () -> Unit,
     onChooseFile: () -> Unit,
     onRescan: () -> Unit,
-    onDismissMessage: () -> Unit
+    onDismissMessage: () -> Unit,
+    onWorkTag: (Task, String?) -> Unit,
+    onOpenNotes: (NotesRepository.Section) -> Unit,
+    onReschedule: (Task, LocalDate) -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -226,6 +247,19 @@ private fun MainScreen(
                     IconButton(onClick = onSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
+                    IconButton(onClick = { moreMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More")
+                    }
+                    DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Ideas") },
+                            onClick = { moreMenu = false; onOpenNotes(NotesRepository.Section.IDEAS) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Research") },
+                            onClick = { moreMenu = false; onOpenNotes(NotesRepository.Section.RESEARCH) }
+                        )
+                    }
                 }
             )
         },
@@ -248,11 +282,16 @@ private fun MainScreen(
                 SearchField(state.search, onSearch)
             }
             when {
+                state.hasSource && calendarMode -> TaskCalendar(
+                    state = state,
+                    onToggle = onToggle,
+                    onOpenTask = onOpenTask,
+                    onReschedule = onReschedule
+                )
+
                 state.hasSource && state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-
-                state.hasSource && calendarMode -> TaskCalendar(state = state, onToggle = onToggle, onOpenTask = onOpenTask)
 
                 state.hasSource && state.visibleTasks.isEmpty() -> EmptyState(state.filter)
 
@@ -261,7 +300,7 @@ private fun MainScreen(
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
                     items(state.visibleTasks, key = { it.lineIndex }) { task ->
-                        TaskRow(task = task, onToggle = { onToggle(task) }, onClick = { onOpenTask(task) })
+                        TaskRow(task = task, onToggle = { onToggle(task) }, onClick = { onOpenTask(task) }, onWorkTag = { tag -> onWorkTag(task, tag) })
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     }
                 }
@@ -367,13 +406,23 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TaskRow(task: Task, onToggle: () -> Unit, onClick: () -> Unit) {
+internal fun TaskRow(
+    task: Task,
+    onToggle: () -> Unit,
+    onClick: () -> Unit,
+    onWorkTag: ((String?) -> Unit)? = null
+) {
     val today = LocalDate.now()
+    var menu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { if (onWorkTag != null) menu = true }
+            )
             .padding(
                 start = (8 + (task.indent / 2).coerceAtMost(4) * 12).dp,
                 end = 16.dp,
@@ -417,6 +466,13 @@ internal fun TaskRow(task: Task, onToggle: () -> Unit, onClick: () -> Unit) {
                 }
             }
         }
+        if (menu) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Start work") }, onClick = { menu = false; onWorkTag?.invoke("#working") })
+                DropdownMenuItem(text = { Text("Needs review") }, onClick = { menu = false; onWorkTag?.invoke("#review") })
+                DropdownMenuItem(text = { Text("Clear work tag") }, onClick = { menu = false; onWorkTag?.invoke(null) })
+            }
+        }
     }
 }
 
@@ -438,9 +494,10 @@ private fun MetaChip(label: String, color: Color? = null) {
 @Composable
 private fun QuickAddBar(onAdd: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
+    var startWork by rememberSaveable { mutableStateOf(false) }
     val submit = {
         if (text.isNotBlank()) {
-            onAdd(text)
+            onAdd(if (startWork) "${text.trim()} #working" else text)
             text = ""
         }
     }
@@ -453,6 +510,12 @@ private fun QuickAddBar(onAdd: (String) -> Unit) {
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            FilterChip(
+                selected = startWork,
+                onClick = { startWork = !startWork },
+                label = { Text("Work") }
+            )
+            Spacer(Modifier.width(8.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -526,6 +589,8 @@ private fun EmptyState(filter: TaskFilter) {
                 TaskFilter.TODAY -> "Nothing due or scheduled today."
                 TaskFilter.UPCOMING -> "Nothing scheduled ahead."
                 TaskFilter.OVERDUE -> "Nothing overdue. Nice."
+                TaskFilter.WORKING -> "Nothing in progress. Long-press a task and pick Start work."
+                TaskFilter.REVIEW -> "Nothing waiting for review."
                 TaskFilter.DONE -> "Nothing completed yet."
             },
             style = MaterialTheme.typography.bodyMedium,

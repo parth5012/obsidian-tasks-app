@@ -3,7 +3,19 @@
     <string name="app_name">Tasks</string>
     <string name="widget_title">Tasks</string>
     <string name="widget_refresh">Refresh</string>
-    <string name="widget_counts">%1$d today · %2$d overdue · %3$d open</string>
+    <string name="widget_counts">%1$d/%2$d today · %3$d overdue · %4$d open</string>
+    <string name="widget_counts_today">%1$d/%2$d today · %3$d overdue</string>
     <string name="widget_empty">All clear</string>
+    <string name="widget_empty_today">Nothing for today</string>
     <string name="widget_no_source">Open Tasks to connect your vault</string>
+    <string name="widget_error">Could not read task file</string>
+    <string name="widget_filter_all">All</string>
+    <string name="widget_filter_today">Today</string>
+    <string name="widget_filter_toggle">Filter tasks</string>
+    <string name="widget_add">Add task</string>
+    <string name="widget_complete">Complete task</string>
+    <string name="widget_quick_add_title">Quick add</string>
+    <string name="widget_quick_add_hint">Task title</string>
+    <string name="widget_quick_add_save">Add</string>
+    <string name="widget_quick_add_cancel">Cancel</string>
 </resources>

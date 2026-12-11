@@ -1,23 +1,30 @@
 package dev.parth.tasks.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -25,16 +32,19 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -44,13 +54,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.parth.tasks.data.Priority
 import dev.parth.tasks.data.Task
+import dev.parth.tasks.data.TaskStatus
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
+
+private val DETAIL_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
 private enum class DateField(val label: String) {
     DUE("Due"),
@@ -75,6 +91,16 @@ fun TaskDetailSheet(
     var priority by remember { mutableStateOf(task.priority) }
     var dateField by remember { mutableStateOf<DateField?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var detailsExpanded by remember { mutableStateOf(false) }
+    var rawExpanded by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -93,11 +119,25 @@ fun TaskDetailSheet(
                     Icon(Icons.Default.Share, contentDescription = "Share task")
                 }
             }
+            StatusChip(task)
+
+            val titlePreview: (@Composable () -> Unit)? = if (hasInlineMarkdown(title)) {
+                {
+                    MarkdownText(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                null
+            }
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text("Title") },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                supportingText = titlePreview,
                 modifier = Modifier.fillMaxWidth()
             )
             DateRow(DateField.DUE, due, onPick = { dateField = DateField.DUE }, onClear = { due = null })
@@ -118,19 +158,60 @@ fun TaskDetailSheet(
                 }
             }
 
-            if (task.tags.isNotEmpty()) {
-                Text(
-                    "Tags: ${task.tags.joinToString(" ")}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            AccordionSection(
+                title = "Details",
+                expanded = detailsExpanded,
+                onToggle = { detailsExpanded = !detailsExpanded }
+            ) {
+                DetailRow("Tags", if (task.tags.isEmpty()) "None" else task.tags.joinToString(" "))
+                DetailRow("Repeats", task.recurrence ?: "None")
+                DetailRow("Priority", priorityLabel(task.priority))
+                DetailRow("Status", "'${task.statusChar}'")
+                DetailRow("Line", "${task.lineIndex + 1}")
+                DetailRow("Indent", task.indent.toString())
+                task.blockId?.let { DetailRow("Block ID", it) }
+                task.created?.let { DetailRow("Created", it.format(DETAIL_DATE)) }
+                task.done?.let { DetailRow("Done", it.format(DETAIL_DATE)) }
+                task.cancelled?.let { DetailRow("Cancelled", it.format(DETAIL_DATE)) }
             }
-            task.recurrence?.let {
+
+            AccordionSection(
+                title = "Raw markdown",
+                expanded = rawExpanded,
+                onToggle = { rawExpanded = !rawExpanded }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = task.raw.trimEnd(),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    copyToClipboard(context, task.raw)
+                                    copied = true
+                                }
+                            ) { Text(if (copied) "Copied" else "Copy") }
+                        }
+                    }
+                }
                 Text(
-                    "Repeats: $it",
-                    style = MaterialTheme.typography.bodySmall,
+                    "Rendered",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                MarkdownText(text = task.title, style = MaterialTheme.typography.bodyMedium)
             }
 
             Spacer(Modifier.padding(top = 4.dp))
@@ -207,7 +288,103 @@ fun TaskDetailSheet(
 }
 
 @Composable
-private fun DateRow(field: DateField, date: LocalDate?, onPick: () -> Unit, onClear: () -> Unit) {    Row(
+private fun StatusChip(task: Task) {
+    val (label, container, content) = when (task.status) {
+        TaskStatus.TODO -> Triple(
+            "Open",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        TaskStatus.DONE -> Triple(
+            "Done",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        TaskStatus.CANCELLED -> Triple(
+            "Cancelled",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer
+        )
+        TaskStatus.OTHER -> Triple(
+            "Status '${task.statusChar}'",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    val date = when (task.status) {
+        TaskStatus.DONE -> task.done
+        TaskStatus.CANCELLED -> task.cancelled
+        else -> null
+    }
+    Surface(shape = RoundedCornerShape(50), color = container) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = content)
+            date?.let {
+                Text(
+                    "· ${it.format(DETAIL_DATE)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = content.copy(alpha = 0.8f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccordionSection(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(96.dp)
+        )
+        Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun DateRow(field: DateField, date: LocalDate?, onPick: () -> Unit, onClear: () -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
@@ -227,6 +404,16 @@ private fun DateRow(field: DateField, date: LocalDate?, onPick: () -> Unit, onCl
             }
         }
     }
+}
+
+private fun priorityLabel(priority: Priority): String {
+    val name = priority.name.lowercase().replaceFirstChar { it.titlecase() }
+    return priority.emoji?.let { "$it $name" } ?: name
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("Task", text))
 }
 
 private fun shareTask(context: Context, task: Task) {
