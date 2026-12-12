@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.parth.tasks.data.DateKind
 import dev.parth.tasks.data.Backup
+import dev.parth.tasks.data.AiClient
 import dev.parth.tasks.data.LineEdit
 import dev.parth.tasks.data.list as listBackups
 import dev.parth.tasks.data.read as readBackup
@@ -45,6 +46,14 @@ enum class TaskFilter(val label: String) {
 
 data class UndoState(val label: String, val content: String)
 
+/** One-shot AI helpers offered in the task sheet. */
+enum class AiAction(val label: String, val instruction: String) {
+    FIX_GRAMMAR("Fix grammar", "fix grammar, spelling and punctuation, keeping the meaning"),
+    REWRITE("Rewrite", "rewrite it to be clear, concise and actionable"),
+    SHORTEN("Shorten", "make it shorter without losing meaning"),
+    SUGGEST("Next step", "suggest the single next concrete step for it")
+}
+
 data class UiState(
     val loading: Boolean = true,
     val tasks: List<Task> = emptyList(),
@@ -57,6 +66,12 @@ data class UiState(
     val needsAllFilesAccess: Boolean = false,
     val allFilesAccessGranted: Boolean = false,
     val defaultTag: String = "#todo",
+    val defaultTomorrow: Boolean = false,
+    val aiEndpoint: String = "",
+    val aiToken: String = "",
+    val aiBusy: Boolean = false,
+    val aiResult: String? = null,
+    val aiStatus: String? = null,
     val message: String? = null,
     val mdFiles: List<MarkdownFile>? = null,
     val vaultUri: Uri? = null,
@@ -173,7 +188,10 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                     allFilesAccessGranted = hasAccess,
                     vaultUri = repo.vaultUri(),
                     vaultName = repo.vaultName(),
-                    defaultTag = repo.defaultTag()
+                    defaultTag = repo.defaultTag(),
+                    defaultTomorrow = repo.defaultTomorrow(),
+                    aiEndpoint = repo.aiEndpoint(),
+                    aiToken = repo.aiToken()
                 )
             }
 
@@ -295,7 +313,11 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                     repo.applyEdits(
                         source,
                         appendLine = null,
-                        prependLine = TasksEditor.composeNewTask(title, repo.defaultTag())
+                        prependLine = TasksEditor.composeTask(
+                            title = title,
+                            defaultTag = repo.defaultTag(),
+                            scheduled = repo.defaultNewTaskDate()
+                        )
                     )
                 }
             }.onSuccess {
@@ -327,7 +349,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                             title = title,
                             defaultTag = repo.defaultTag(),
                             due = due,
-                            scheduled = scheduled,
+                            scheduled = scheduled ?: repo.defaultNewTaskDate(),
                             start = start,
                             priority = priority,
                             recurrence = recurrence,
@@ -415,6 +437,88 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         repo.saveDefaultTag(tag)
         _state.update { it.copy(defaultTag = tag) }
     }
+
+    fun setDefaultTomorrow(enabled: Boolean) {
+        repo.saveDefaultTomorrow(enabled)
+        _state.update { it.copy(defaultTomorrow = enabled) }
+    }
+
+    // ---- AI actions --------------------------------------------------------
+
+    fun setAiEndpoint(value: String) {
+        repo.saveAiEndpoint(value)
+        _state.update { it.copy(aiEndpoint = value, aiStatus = null) }
+    }
+
+    fun setAiToken(value: String) {
+        repo.saveAiToken(value)
+        _state.update { it.copy(aiToken = value, aiStatus = null) }
+    }
+
+    fun clearAiStatus() = _state.update { it.copy(aiStatus = null) }
+
+    /** Sends a tiny prompt to the configured endpoint to check it end to end. */
+    fun testAiConnection() {
+        val endpoint = _state.value.aiEndpoint
+        if (endpoint.isBlank()) {
+            _state.update { it.copy(aiStatus = "Set an AI endpoint first") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true, aiStatus = "Testing…") }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AiClient(endpoint, _state.value.aiToken)
+                        .chat("Reply with the single word: pong")
+                }
+            }.onSuccess { answer ->
+                _state.update { it.copy(aiBusy = false, aiStatus = "Connection OK: ${answer.trim().take(80)}") }
+            }.onFailure { e ->
+                _state.update { it.copy(aiBusy = false, aiStatus = e.message ?: "AI connection failed") }
+            }
+        }
+    }
+
+    /** Runs one AI helper on [task] and stores the answer for review. */
+    fun runAiAction(task: Task, action: AiAction) {
+        val endpoint = _state.value.aiEndpoint
+        if (endpoint.isBlank()) {
+            _state.update { it.copy(aiStatus = "Set an AI endpoint in Settings first") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true, aiResult = null) }
+            val prompt = buildString {
+                append("You help manage a todo list. For the todo below, ")
+                append(action.instruction)
+                append(". Reply with only the resulting text: no quotes, no explanation.\n\nTodo: ")
+                append(task.title)
+            }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AiClient(endpoint, _state.value.aiToken).chat(prompt)
+                }
+            }.onSuccess { answer ->
+                _state.update { it.copy(aiBusy = false, aiResult = answer.trim()) }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(aiBusy = false, aiStatus = e.message, message = e.message ?: "AI request failed")
+                }
+            }
+        }
+    }
+
+    /** Applies the reviewed AI answer as the task's new title. */
+    fun applyAiResult(task: Task) {
+        val result = _state.value.aiResult ?: return
+        apply(
+            listOf(LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.setTitle(line, result) }),
+            undoLabel = "AI edit applied"
+        )
+        _state.update { it.copy(aiResult = null) }
+    }
+
+    fun discardAiResult() = _state.update { it.copy(aiResult = null) }
 
     fun clearMessage() = _state.update { it.copy(message = null) }
 

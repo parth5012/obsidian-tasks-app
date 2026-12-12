@@ -64,6 +64,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,7 +118,7 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
                 val result = snackbarHostState.showSnackbar(
                     message = undo.label,
                     actionLabel = "Undo",
-                    duration = SnackbarDuration.Indefinite
+                    duration = SnackbarDuration.Long
                 )
                 if (result == SnackbarResult.ActionPerformed) vm.undo() else vm.clearUndo()
             }
@@ -171,6 +173,10 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onChooseFile = vm::openFilePicker,
             onRescan = vm::rescanVault,
             onDefaultTagChange = vm::setDefaultTag,
+            onDefaultTomorrowChange = vm::setDefaultTomorrow,
+            onAiEndpointChange = vm::setAiEndpoint,
+            onAiTokenChange = vm::setAiToken,
+            onTestAi = vm::testAiConnection,
             onOpenBackups = vm::openBackups,
             onExportIcs = { icsLauncher.launch(IcsExporter.suggestedFileName()) }
         )
@@ -209,6 +215,7 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             initialTitle = prefill,
             defaultTag = state.defaultTag,
             knownTags = state.allTags,
+            defaultScheduled = if (state.defaultTomorrow) LocalDate.now().plusDays(1) else null,
             onDismiss = { addSheetPrefill = null },
             onAdd = { input ->
                 vm.createTask(
@@ -236,7 +243,16 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onDelete = {
                 vm.deleteTask(task)
                 detailTask = null
-            }
+            },
+            aiBusy = state.aiBusy,
+            aiResult = state.aiResult,
+            aiStatus = state.aiStatus,
+            onAiAction = { action -> vm.runAiAction(task, action) },
+            onApplyAi = {
+                vm.applyAiResult(task)
+                detailTask = null
+            },
+            onDiscardAi = vm::discardAiResult
         )
     }
 }
@@ -713,6 +729,10 @@ private fun SettingsScreen(
     onChooseFile: () -> Unit,
     onRescan: () -> Unit,
     onDefaultTagChange: (String) -> Unit,
+    onDefaultTomorrowChange: (Boolean) -> Unit,
+    onAiEndpointChange: (String) -> Unit,
+    onAiTokenChange: (String) -> Unit,
+    onTestAi: () -> Unit,
     onOpenBackups: () -> Unit,
     onExportIcs: () -> Unit
 ) {
@@ -762,6 +782,55 @@ private fun SettingsScreen(
                 label = { Text("Default tag for new tasks") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Default new tasks to tomorrow", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Adds a ⏳ scheduled date for tomorrow to tasks you create",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = state.defaultTomorrow, onCheckedChange = onDefaultTomorrowChange)
+            }
+
+            HorizontalDivider()
+            Text("AI", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = state.aiEndpoint,
+                onValueChange = onAiEndpointChange,
+                label = { Text("AI endpoint") },
+                placeholder = { Text("https://your-worker.workers.dev") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = state.aiToken,
+                onValueChange = onAiTokenChange,
+                label = { Text("AI token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = onTestAi, enabled = !state.aiBusy) { Text("Test connection") }
+                state.aiStatus?.let {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Text(
+                "AI actions run through your Pi agent worker and appear in the task sheet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
                 "Backups of the task file are kept in the app's private storage, last 10 versions.",

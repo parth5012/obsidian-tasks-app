@@ -35,6 +35,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import dev.parth.tasks.AiAction
 import dev.parth.tasks.data.Priority
 import dev.parth.tasks.data.Task
 import dev.parth.tasks.data.TaskStatus
@@ -80,7 +82,13 @@ fun TaskDetailSheet(
     task: Task,
     onDismiss: () -> Unit,
     onSave: (title: String, due: LocalDate?, scheduled: LocalDate?, start: LocalDate?, priority: Priority) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    aiBusy: Boolean = false,
+    aiResult: String? = null,
+    aiStatus: String? = null,
+    onAiAction: (AiAction) -> Unit = {},
+    onApplyAi: () -> Unit = {},
+    onDiscardAi: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -155,6 +163,51 @@ fun TaskDetailSheet(
                         onClick = { priority = p },
                         label = { Text(p.emoji ?: "None") }
                     )
+                }
+            }
+
+            Text("AI", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiAction.entries.forEach { action ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onAiAction(action) },
+                        enabled = !aiBusy,
+                        label = { Text(action.label) }
+                    )
+                }
+            }
+            if (aiBusy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            aiStatus?.let { status ->
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            aiResult?.let { result ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("AI suggestion", style = MaterialTheme.typography.labelMedium)
+                        Text(result, style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onDiscardAi) { Text("Discard") }
+                            Spacer(Modifier.weight(1f))
+                            Button(onClick = onApplyAi) { Text("Apply") }
+                        }
+                    }
                 }
             }
 

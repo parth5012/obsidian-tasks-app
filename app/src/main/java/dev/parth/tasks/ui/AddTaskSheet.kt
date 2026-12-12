@@ -83,13 +83,14 @@ fun AddTaskSheet(
     initialTitle: String,
     defaultTag: String,
     knownTags: List<String> = emptyList(),
+    defaultScheduled: LocalDate? = null,
     onDismiss: () -> Unit,
     onAdd: (NewTaskInput) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember { mutableStateOf(initialTitle) }
     var due by remember { mutableStateOf<LocalDate?>(null) }
-    var scheduled by remember { mutableStateOf<LocalDate?>(null) }
+    var scheduled by remember { mutableStateOf(defaultScheduled) }
     var start by remember { mutableStateOf<LocalDate?>(null) }
     var priority by remember { mutableStateOf(Priority.NORMAL) }
     var recurrence by remember { mutableStateOf<String?>(null) }

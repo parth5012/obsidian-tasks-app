@@ -71,6 +71,27 @@ class VaultRepository(private val context: Context) {
     fun vaultName(): String? = prefs.getString(KEY_VAULT_NAME, null)
     fun defaultTag(): String = prefs.getString(KEY_DEFAULT_TAG, "#todo") ?: "#todo"
 
+    fun defaultTomorrow(): Boolean = prefs.getBoolean(KEY_DEFAULT_TOMORROW, false)
+
+    fun saveDefaultTomorrow(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEFAULT_TOMORROW, enabled).apply()
+    }
+
+    /** Scheduled date for newly created tasks, when the default-date setting is on. */
+    fun defaultNewTaskDate(): java.time.LocalDate? =
+        if (defaultTomorrow()) java.time.LocalDate.now().plusDays(1) else null
+
+    fun aiEndpoint(): String = prefs.getString(KEY_AI_ENDPOINT, "") ?: ""
+    fun aiToken(): String = prefs.getString(KEY_AI_TOKEN, "") ?: ""
+
+    fun saveAiEndpoint(value: String) {
+        prefs.edit().putString(KEY_AI_ENDPOINT, value).apply()
+    }
+
+    fun saveAiToken(value: String) {
+        prefs.edit().putString(KEY_AI_TOKEN, value).apply()
+    }
+
     fun saveVault(uri: Uri, name: String?) {
         context.contentResolver.takePersistableUriPermission(
             uri,
@@ -217,5 +238,8 @@ class VaultRepository(private val context: Context) {
         const val KEY_FILE_NAME = "task_file_name"
         const val KEY_DIRECT_PATH = "task_file_path"
         const val KEY_DEFAULT_TAG = "default_tag"
+        const val KEY_DEFAULT_TOMORROW = "default_tomorrow"
+        const val KEY_AI_ENDPOINT = "ai_endpoint"
+        const val KEY_AI_TOKEN = "ai_token"
     }
 }
