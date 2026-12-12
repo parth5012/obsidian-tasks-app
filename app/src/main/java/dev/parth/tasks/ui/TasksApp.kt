@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -57,9 +58,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -88,6 +92,7 @@ import dev.parth.tasks.TasksViewModel
 import dev.parth.tasks.UiState
 import dev.parth.tasks.data.MarkdownFile
 import dev.parth.tasks.data.NotesRepository
+import dev.parth.tasks.export.IcsExporter
 import dev.parth.tasks.data.Task
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -101,13 +106,26 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
     val context = LocalContext.current
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var detailTask by remember { mutableStateOf<Task?>(null) }
+    var addSheetPrefill by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(state.message) {
+    LaunchedEffect(state.message, state.undo) {
+        val undo = state.undo
         val message = state.message
-        if (message != null) {
-            // The snackbar is transient; the persistent error banner in MainScreen
-            // stays until the user dismisses it, so a failed save is never silent.
-            snackbarHostState.showSnackbar(message)
+        when {
+            undo != null -> {
+                val result = snackbarHostState.showSnackbar(
+                    message = undo.label,
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Indefinite
+                )
+                if (result == SnackbarResult.ActionPerformed) vm.undo() else vm.clearUndo()
+            }
+
+            message != null -> {
+                // The snackbar is transient; the persistent error banner in MainScreen
+                // stays until the user dismisses it, so a failed save is never silent.
+                snackbarHostState.showSnackbar(message)
+            }
         }
     }
 
@@ -118,6 +136,9 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
     }
     val settingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         vm.refresh()
+    }
+    val icsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/calendar")) { uri ->
+        if (uri != null) vm.exportIcs(uri)
     }
     val chooseVault: () -> Unit = { treeLauncher.launch(state.vaultUri) }
     val grantAccess: () -> Unit = {
@@ -133,6 +154,15 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onDelete = vm::deleteNote,
             onBack = vm::closeNotes
         )
+    } else if (state.backups != null) {
+        BackupsScreen(
+            backups = state.backups!!,
+            previewContent = state.backupPreview,
+            onBack = vm::closeBackups,
+            onPreview = vm::previewBackup,
+            onDismissPreview = vm::dismissBackupPreview,
+            onRestore = vm::restoreBackup
+        )
     } else if (showSettings) {
         SettingsScreen(
             state = state,
@@ -140,7 +170,9 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onChooseVault = chooseVault,
             onChooseFile = vm::openFilePicker,
             onRescan = vm::rescanVault,
-            onDefaultTagChange = vm::setDefaultTag
+            onDefaultTagChange = vm::setDefaultTag,
+            onOpenBackups = vm::openBackups,
+            onExportIcs = { icsLauncher.launch(IcsExporter.suggestedFileName()) }
         )
     } else {
         MainScreen(
@@ -152,7 +184,9 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onProject = vm::setProject,
             onToggle = vm::toggleDone,
             onOpenTask = { detailTask = it },
-            onAdd = vm::addTask,
+            onAdd = { text, date ->
+                if (date != null) vm.createTask(title = text, due = date) else vm.addTask(text)
+            },
             onSettings = { showSettings = true },
             onGrantAccess = grantAccess,
             onChooseVault = chooseVault,
@@ -161,12 +195,34 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onDismissMessage = vm::clearMessage,
             onWorkTag = vm::setWorkTag,
             onOpenNotes = vm::openNotes,
-            onReschedule = vm::rescheduleTask
+            onReschedule = vm::rescheduleTask,
+            onOpenAddSheet = { addSheetPrefill = it }
         )
     }
 
     state.mdFiles?.let { files ->
         FilePickerDialog(files = files, onDismiss = vm::closeFilePicker, onPick = vm::chooseTaskFile)
+    }
+
+    addSheetPrefill?.let { prefill ->
+        AddTaskSheet(
+            initialTitle = prefill,
+            defaultTag = state.defaultTag,
+            knownTags = state.allTags,
+            onDismiss = { addSheetPrefill = null },
+            onAdd = { input ->
+                vm.createTask(
+                    title = input.title,
+                    due = input.due,
+                    scheduled = input.scheduled,
+                    start = input.start,
+                    priority = input.priority,
+                    recurrence = input.recurrence,
+                    startWork = input.startWork
+                )
+                addSheetPrefill = null
+            }
+        )
     }
 
     detailTask?.let { task ->
@@ -202,7 +258,7 @@ private fun MainScreen(
     onProject: (String?) -> Unit,
     onToggle: (Task) -> Unit,
     onOpenTask: (Task) -> Unit,
-    onAdd: (String) -> Unit,
+    onAdd: (String, LocalDate?) -> Unit,
     onSettings: () -> Unit,
     onGrantAccess: () -> Unit,
     onChooseVault: () -> Unit,
@@ -211,7 +267,8 @@ private fun MainScreen(
     onDismissMessage: () -> Unit,
     onWorkTag: (Task, String?) -> Unit,
     onOpenNotes: (NotesRepository.Section) -> Unit,
-    onReschedule: (Task, LocalDate) -> Unit
+    onReschedule: (Task, LocalDate) -> Unit,
+    onOpenAddSheet: (String) -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
@@ -265,7 +322,7 @@ private fun MainScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (state.hasSource) QuickAddBar(onAdd = onAdd)
+            if (state.hasSource) QuickAddBar(onAdd = onAdd, onOpenEditor = onOpenAddSheet, knownTags = state.allTags)
         }
     ) { padding ->
         Column(
@@ -492,17 +549,59 @@ private fun MetaChip(label: String, color: Color? = null) {
 }
 
 @Composable
-private fun QuickAddBar(onAdd: (String) -> Unit) {
+private fun QuickAddBar(
+    onAdd: (String, LocalDate?) -> Unit,
+    onOpenEditor: (String) -> Unit,
+    knownTags: List<String>
+) {
     var text by rememberSaveable { mutableStateOf("") }
     var startWork by rememberSaveable { mutableStateOf(false) }
+    var shortcutDate by remember { mutableStateOf<LocalDate?>(null) }
     val submit = {
         if (text.isNotBlank()) {
-            onAdd(if (startWork) "${text.trim()} #working" else text)
+            onAdd(if (startWork) "${text.trim()} #working" else text, shortcutDate)
             text = ""
+            shortcutDate = null
         }
     }
     Surface(tonalElevation = 3.dp) {
-        Row(
+        Column {
+            val tagQuery = InputSuggestions.trailingTag(text)
+            val tagMatches = tagQuery?.let { InputSuggestions.matchingTags(knownTags, it) } ?: emptyList()
+            val shortcut = InputSuggestions.findDateShortcut(text)
+            val chipDate = shortcutDate
+            if (tagMatches.isNotEmpty() || shortcut != null || chipDate != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    tagMatches.forEach { tag ->
+                        SuggestionChip(
+                            onClick = { text = InputSuggestions.applyTag(text, tag) },
+                            label = { Text(tag) }
+                        )
+                    }
+                    if (shortcut != null) {
+                        SuggestionChip(
+                            onClick = {
+                                text = shortcut.remaining
+                                shortcutDate = shortcut.date
+                            },
+                            label = { Text("${shortcut.token} → ${InputSuggestions.formatDate(shortcut.date)}") }
+                        )
+                    }
+                    if (chipDate != null) {
+                        SuggestionChip(
+                            onClick = { shortcutDate = null },
+                            label = { Text("📅 ${InputSuggestions.formatDate(chipDate)} ✕") }
+                        )
+                    }
+                }
+            }
+            Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
@@ -524,11 +623,17 @@ private fun QuickAddBar(onAdd: (String) -> Unit) {
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() })
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                trailingIcon = {
+                    IconButton(onClick = { onOpenEditor(text) }) {
+                        Icon(Icons.Default.Create, contentDescription = "Open full editor")
+                    }
+                }
             )
             Spacer(Modifier.width(8.dp))
             FilledIconButton(onClick = submit, enabled = text.isNotBlank()) {
                 Icon(Icons.Default.Add, contentDescription = "Add task")
+            }
             }
         }
     }
@@ -607,7 +712,9 @@ private fun SettingsScreen(
     onChooseVault: () -> Unit,
     onChooseFile: () -> Unit,
     onRescan: () -> Unit,
-    onDefaultTagChange: (String) -> Unit
+    onDefaultTagChange: (String) -> Unit,
+    onOpenBackups: () -> Unit,
+    onExportIcs: () -> Unit
 ) {
     Scaffold(
         topBar = {
@@ -660,6 +767,20 @@ private fun SettingsScreen(
                 "Backups of the task file are kept in the app's private storage, last 10 versions.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            SettingsRow(
+                label = "Backups",
+                value = "Browse and restore saved versions",
+                detail = null,
+                action = "Open backups",
+                onClick = onOpenBackups
+            )
+            SettingsRow(
+                label = "Calendar export",
+                value = "Save open tasks as an .ics file",
+                detail = null,
+                action = "Export .ics",
+                onClick = onExportIcs
             )
         }
     }

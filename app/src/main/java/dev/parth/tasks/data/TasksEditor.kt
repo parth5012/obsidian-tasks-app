@@ -12,7 +12,19 @@ import java.time.LocalDate
 object TasksEditor {
 
     private val TASK_PREFIX = Regex("""^(\s*[-*] \[)(.)(\])(.*)$""")
+    private val TASK_LINE = Regex("""^\s*(?:[-*+]|\d+[.)])\s+\[.]\s""")
     private val PRIORITY_META = Regex("""🔺|⏫|🔼|🔽|⏬""")
+
+    /**
+     * Index where a newly added task belongs: directly above the first task
+     * line, so new tasks appear at the top of the list. Without any task line
+     * it goes above the first non-blank line, or at the end for an empty file.
+     */
+    fun taskInsertIndex(lines: List<String>): Int {
+        val firstTask = lines.indexOfFirst { TASK_LINE.containsMatchIn(it) }
+        if (firstTask >= 0) return firstTask
+        return lines.indexOfFirst { it.isNotBlank() }.takeIf { it >= 0 } ?: lines.size
+    }
 
     private fun editCore(line: String, transform: (MatchResult) -> String): String {
         val hasCr = line.endsWith("\r")
@@ -70,6 +82,32 @@ object TasksEditor {
         val tag = defaultTag.trim()
         val prefix = if (tag.isEmpty()) "" else "$tag "
         return "- [ ] $prefix${title.trim()}"
+    }
+
+    /**
+     * Build a task line from structured fields, in the same metadata order the
+     * Obsidian Tasks plugin writes: tag, title, dates, priority, recurrence.
+     */
+    fun composeTask(
+        title: String,
+        defaultTag: String,
+        due: LocalDate? = null,
+        scheduled: LocalDate? = null,
+        start: LocalDate? = null,
+        priority: Priority = Priority.NORMAL,
+        recurrence: String? = null,
+        startWork: Boolean = false
+    ): String {
+        val parts = mutableListOf("- [ ]")
+        defaultTag.trim().takeIf { it.isNotEmpty() }?.let(parts::add)
+        parts += title.trim()
+        due?.let { parts += "${DateKind.DUE.emoji} $it" }
+        scheduled?.let { parts += "${DateKind.SCHEDULED.emoji} $it" }
+        start?.let { parts += "${DateKind.START.emoji} $it" }
+        priority.emoji?.let(parts::add)
+        recurrence?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "🔁 $it" }
+        if (startWork) parts += "#working"
+        return parts.joinToString(" ")
     }
 
     /** Work-state tags this app manages; only one is kept at a time. */

@@ -18,4 +18,6 @@
     <string name="widget_quick_add_hint">Task title</string>
     <string name="widget_quick_add_save">Add</string>
     <string name="widget_quick_add_cancel">Cancel</string>
+    <string name="widget_today_counts">%1$d today · %2$d overdue</string>
+    <string name="widget_list_counts">%1$d open · %2$d today</string>
 </resources>

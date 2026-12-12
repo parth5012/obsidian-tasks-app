@@ -75,4 +75,21 @@ class TasksEditorTest {
         assertEquals("- [ ] #todo Buy milk", TasksEditor.composeNewTask("Buy milk", "#todo"))
         assertEquals("- [ ] Buy milk", TasksEditor.composeNewTask("Buy milk", ""))
     }
+
+    @Test
+    fun `new task is inserted above the first task line`() {
+        val lines = listOf("", "- [ ] old task", "- [x] done task", "trailing note")
+        assertEquals(1, TasksEditor.taskInsertIndex(lines))
+    }
+
+    @Test
+    fun `insertion skips leading blank lines when there are no tasks`() {
+        val lines = listOf("", "", "# Heading", "text")
+        assertEquals(2, TasksEditor.taskInsertIndex(lines))
+    }
+
+    @Test
+    fun `insertion appends to an empty file`() {
+        assertEquals(1, TasksEditor.taskInsertIndex(listOf("")))
+    }
 }

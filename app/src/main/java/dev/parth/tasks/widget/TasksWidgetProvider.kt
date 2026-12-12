@@ -76,9 +76,10 @@ class TasksWidgetProvider : AppWidgetProvider() {
         const val ACTION_COMPLETE = "dev.parth.tasks.WIDGET_COMPLETE"
         const val ACTION_TOGGLE_FILTER = "dev.parth.tasks.WIDGET_TOGGLE_FILTER"
 
-        private const val EXTRA_WIDGET_ID = "widget_id"
-        private const val EXTRA_RAW = "raw"
-        private const val EXTRA_LINE_INDEX = "line_index"
+        // Public so the Today and List widgets can reuse the completion broadcast.
+        const val EXTRA_WIDGET_ID = "widget_id"
+        const val EXTRA_RAW = "raw"
+        const val EXTRA_LINE_INDEX = "line_index"
 
         private const val PREFS = "tasks_widget"
         private const val KEY_FILTER = "filter_"

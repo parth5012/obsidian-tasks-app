@@ -59,7 +59,8 @@ class QuickAddActivity : Activity() {
                     runCatching {
                         repo.applyEdits(
                             source,
-                            appendLine = TasksEditor.composeNewTask(trimmed, repo.defaultTag())
+                            appendLine = null,
+                            prependLine = TasksEditor.composeNewTask(trimmed, repo.defaultTag())
                         )
                     }.exceptionOrNull()?.let { it.message ?: getString(R.string.widget_error) }
                 }

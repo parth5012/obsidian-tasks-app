@@ -6,7 +6,12 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.parth.tasks.data.DateKind
+import dev.parth.tasks.data.Backup
 import dev.parth.tasks.data.LineEdit
+import dev.parth.tasks.data.list as listBackups
+import dev.parth.tasks.data.read as readBackup
+import dev.parth.tasks.data.restore as restoreBackup
+import dev.parth.tasks.export.IcsExporter
 import dev.parth.tasks.data.MarkdownFile
 import dev.parth.tasks.data.NotesRepository
 import dev.parth.tasks.data.Priority
@@ -17,6 +22,7 @@ import dev.parth.tasks.data.TasksEditor
 import dev.parth.tasks.data.TasksParser
 import dev.parth.tasks.data.VaultDiscovery
 import dev.parth.tasks.data.VaultRepository
+import dev.parth.tasks.reminders.Reminders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +43,8 @@ enum class TaskFilter(val label: String) {
     DONE("Done")
 }
 
+data class UndoState(val label: String, val content: String)
+
 data class UiState(
     val loading: Boolean = true,
     val tasks: List<Task> = emptyList(),
@@ -55,7 +63,10 @@ data class UiState(
     val vaultName: String? = null,
     val notesSection: NotesRepository.Section? = null,
     val notes: List<NotesRepository.Note> = emptyList(),
-    val notesLoading: Boolean = false
+    val notesLoading: Boolean = false,
+    val undo: UndoState? = null,
+    val backups: List<Backup>? = null,
+    val backupPreview: String? = null
 ) {
     val visibleTasks: List<Task>
         get() {
@@ -102,6 +113,14 @@ data class UiState(
             .sortedByDescending { it.value }
             .map { it.key }
             .take(12)
+            .toList()
+
+    /** Every tag used in the file, for autocomplete. */
+    val allTags: List<String>
+        get() = tasks.asSequence()
+            .flatMap { it.tags.asSequence() }
+            .distinct()
+            .sorted()
             .toList()
 
     fun tasksOn(date: LocalDate): List<Task> =
@@ -199,6 +218,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                         needsAllFilesAccess = false
                     )
                 }
+                withContext(Dispatchers.IO) { Reminders.schedule(getApplication()) }
             }.onFailure { e ->
                 _state.update {
                     it.copy(
@@ -226,7 +246,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         val today = LocalDate.now()
         val edit = LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.toggleDone(line, today) }
         val next = if (task.status == TaskStatus.TODO) TasksEditor.nextOccurrence(task, today) else null
-        apply(listOf(edit), appendLine = next)
+        apply(listOf(edit), appendLine = next, undoLabel = if (task.isCompleted) "Task reopened" else "Task completed")
     }
 
     /** Set or clear the work-state tag (#working / #review) on a task. */
@@ -264,7 +284,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         apply(listOf(edit))
     }
 
-    fun deleteTask(task: Task) = apply(listOf(LineEdit(task.raw, task.lineIndex) { null }))
+    fun deleteTask(task: Task) = apply(listOf(LineEdit(task.raw, task.lineIndex) { null }), undoLabel = "Task deleted")
 
     fun addTask(title: String) {
         if (title.isBlank()) return
@@ -274,7 +294,8 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                     val source = repo.source() ?: throw IllegalStateException("No task file selected")
                     repo.applyEdits(
                         source,
-                        appendLine = TasksEditor.composeNewTask(title, repo.defaultTag())
+                        appendLine = null,
+                        prependLine = TasksEditor.composeNewTask(title, repo.defaultTag())
                     )
                 }
             }.onSuccess {
@@ -285,14 +306,58 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun apply(edits: List<LineEdit>, appendLine: String? = null) {
+    /** Create a task from the full add-task sheet and insert it at the top. */
+    fun createTask(
+        title: String,
+        due: LocalDate? = null,
+        scheduled: LocalDate? = null,
+        start: LocalDate? = null,
+        priority: Priority = Priority.NORMAL,
+        recurrence: String? = null,
+        startWork: Boolean = false
+    ) {
+        if (title.isBlank()) return
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    repo.applyEdits(
+                        source,
+                        prependLine = TasksEditor.composeTask(
+                            title = title,
+                            defaultTag = repo.defaultTag(),
+                            due = due,
+                            scheduled = scheduled,
+                            start = start,
+                            priority = priority,
+                            recurrence = recurrence,
+                            startWork = startWork
+                        )
+                    )
+                }
+            }.onSuccess {
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Failed to add task") }
+            }
+        }
+    }
+
+    private fun apply(edits: List<LineEdit>, appendLine: String? = null, undoLabel: String? = null) {
+        viewModelScope.launch {
+            var before: String? = null
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    if (undoLabel != null) before = repo.read(source)
                     repo.applyEdits(source, edits, appendLine)
                 }
             }.onSuccess {
+                val label = undoLabel
+                val snapshot = before
+                if (label != null && snapshot != null) {
+                    _state.update { it.copy(undo = UndoState(label, snapshot)) }
+                }
                 refresh()
             }.onFailure { e ->
                 _state.update { it.copy(message = e.message ?: "Failed to save") }
@@ -300,6 +365,26 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** Restores the file content captured before the last undoable action. */
+    fun undo() {
+        val action = _state.value.undo ?: return
+        _state.update { it.copy(undo = null) }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    repo.restoreContent(action.content)
+                }
+            }.onSuccess {
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Undo failed") }
+                refresh()
+            }
+        }
+    }
+
+    fun clearUndo() = _state.update { it.copy(undo = null) }
 
     fun chooseVault(uri: Uri) {
         val name = DocumentFile.fromTreeUri(getApplication(), uri)?.name
@@ -369,6 +454,57 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                 .onFailure { e ->
                     _state.update { it.copy(notesLoading = false, message = e.message ?: "Failed to load notes") }
                 }
+        }
+    }
+
+    // ---- backups / export -------------------------------------------------
+
+    fun openBackups() {
+        _state.update { it.copy(backups = emptyList(), backupPreview = null) }
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { listBackups(getApplication()) } }
+                .onSuccess { list -> _state.update { it.copy(backups = list) } }
+                .onFailure { e -> _state.update { it.copy(message = e.message ?: "Failed to load backups") } }
+        }
+    }
+
+    fun closeBackups() = _state.update { it.copy(backups = null, backupPreview = null) }
+
+    fun previewBackup(backup: Backup) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { readBackup(getApplication(), backup) } }
+                .onSuccess { content -> _state.update { it.copy(backupPreview = content) } }
+                .onFailure { e -> _state.update { it.copy(message = e.message ?: "Failed to read backup") } }
+        }
+    }
+
+    fun dismissBackupPreview() = _state.update { it.copy(backupPreview = null) }
+
+    fun restoreBackup(backup: Backup) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { restoreBackup(getApplication(), backup) } }
+                .onSuccess {
+                    refresh()
+                    openBackups()
+                }
+                .onFailure { e -> _state.update { it.copy(message = e.message ?: "Restore failed") } }
+        }
+    }
+
+    /** Write the current tasks as an .ics calendar file to [uri]. */
+    fun exportIcs(uri: Uri) {
+        val tasks = _state.value.tasks
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val ics = IcsExporter.toIcs(tasks)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                        it.write(ics.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("Cannot write the export file")
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Export failed") }
+            }
         }
     }
 }

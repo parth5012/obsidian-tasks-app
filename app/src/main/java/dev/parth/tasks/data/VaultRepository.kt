@@ -132,13 +132,15 @@ class VaultRepository(private val context: Context) {
 
     /**
      * Re-reads the file, applies [edits] to the current content (so changes made
-     * meanwhile by Obsidian or Sync are never clobbered), optionally appends a
-     * line, backs up the old content and writes the result.
+     * meanwhile by Obsidian or Sync are never clobbered), optionally inserts
+     * [prependLine] at the top of the task list or appends [appendLine] at the
+     * end, backs up the old content and writes the result.
      */
     fun applyEdits(
         source: TaskSource,
         edits: List<LineEdit> = emptyList(),
-        appendLine: String? = null
+        appendLine: String? = null,
+        prependLine: String? = null
     ): String {
         val current = read(source)
         val lines = current.split("\n").toMutableList()
@@ -152,8 +154,11 @@ class VaultRepository(private val context: Context) {
             if (result == null) lines.removeAt(index) else lines[index] = result
         }
 
+        val eol = if (current.contains("\r\n")) "\r" else ""
+        if (prependLine != null) {
+            lines.add(TasksEditor.taskInsertIndex(lines), prependLine + eol)
+        }
         if (appendLine != null) {
-            val eol = if (current.contains("\r\n")) "\r" else ""
             if (lines.isNotEmpty() && lines.last().isNotBlank()) lines.add("")
             lines.add(appendLine + eol)
         }
@@ -165,6 +170,25 @@ class VaultRepository(private val context: Context) {
             notifyWidgets()
         }
         return updated
+    }
+
+    /**
+     * Replaces the whole task file with [content], after re-reading and backing
+     * up what is currently on disk. Used when restoring a backup.
+     *
+     * Throws [IllegalStateException] when no task source is configured.
+     */
+    fun restoreContent(content: String): String {
+        val source = source() ?: throw IllegalStateException(
+            "No task file is configured. Choose your vault or task file in Settings first."
+        )
+        val current = read(source)
+        if (current != content) {
+            backup(current)
+            write(source, content)
+            notifyWidgets()
+        }
+        return content
     }
 
     private fun findLine(lines: List<String>, edit: LineEdit): Int {
