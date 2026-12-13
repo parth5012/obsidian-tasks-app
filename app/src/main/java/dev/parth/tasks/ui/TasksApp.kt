@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -94,6 +95,7 @@ import dev.parth.tasks.TasksViewModel
 import dev.parth.tasks.UiState
 import dev.parth.tasks.data.MarkdownFile
 import dev.parth.tasks.data.NotesRepository
+import dev.parth.tasks.data.SavedFilter
 import dev.parth.tasks.export.IcsExporter
 import dev.parth.tasks.data.Task
 import java.time.LocalDate
@@ -202,12 +204,38 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onWorkTag = vm::setWorkTag,
             onOpenNotes = vm::openNotes,
             onReschedule = vm::rescheduleTask,
-            onOpenAddSheet = { addSheetPrefill = it }
+            onOpenAddSheet = { addSheetPrefill = it },
+            onBrainDump = vm::openBrainDump,
+            onWeeklyReview = vm::openWeeklyReview,
+            onApplySavedFilter = vm::applySavedFilter,
+            onSaveCurrentFilter = vm::saveCurrentFilter,
+            onDeleteSavedFilter = vm::deleteSavedFilter
         )
     }
 
     state.mdFiles?.let { files ->
         FilePickerDialog(files = files, onDismiss = vm::closeFilePicker, onPick = vm::chooseTaskFile)
+    }
+
+    if (state.brainDumpOpen) {
+        BrainDumpDialog(
+            input = state.brainDumpInput,
+            busy = state.aiBusy,
+            results = state.brainDumpResults,
+            onInputChange = vm::setBrainDumpInput,
+            onConvert = vm::convertBrainDump,
+            onAdd = vm::addBrainDumpTasks,
+            onDismiss = vm::closeBrainDump
+        )
+    }
+
+    if (state.weeklyReviewOpen) {
+        WeeklyReviewDialog(
+            review = state.weeklyReviewText,
+            busy = state.aiBusy,
+            onRun = vm::runWeeklyReview,
+            onDismiss = vm::closeWeeklyReview
+        )
     }
 
     addSheetPrefill?.let { prefill ->
@@ -247,12 +275,21 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             aiBusy = state.aiBusy,
             aiResult = state.aiResult,
             aiStatus = state.aiStatus,
+            aiSteps = state.aiSteps,
             onAiAction = { action -> vm.runAiAction(task, action) },
             onApplyAi = {
                 vm.applyAiResult(task)
                 detailTask = null
             },
-            onDiscardAi = vm::discardAiResult
+            onDiscardAi = vm::discardAiResult,
+            onBreakIntoSubtasks = { vm.breakIntoSubtasks(task) },
+            onAddSubtask = { step -> vm.addSubtask(task, step) },
+            onAddAllSubtasks = {
+                state.aiSteps?.forEach { step -> vm.addSubtask(task, step) }
+                vm.discardAiSteps()
+            },
+            onDiscardSteps = vm::discardAiSteps,
+            onSetReminder = { time -> vm.setReminderTime(task, time) }
         )
     }
 }
@@ -284,9 +321,15 @@ private fun MainScreen(
     onWorkTag: (Task, String?) -> Unit,
     onOpenNotes: (NotesRepository.Section) -> Unit,
     onReschedule: (Task, LocalDate) -> Unit,
-    onOpenAddSheet: (String) -> Unit
+    onOpenAddSheet: (String) -> Unit,
+    onApplySavedFilter: (SavedFilter) -> Unit,
+    onSaveCurrentFilter: (String) -> Unit,
+    onDeleteSavedFilter: (SavedFilter) -> Unit,
+    onBrainDump: () -> Unit,
+    onWeeklyReview: () -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
+    var boardMode by rememberSaveable { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
@@ -307,10 +350,22 @@ private fun MainScreen(
                 },
                 actions = {
                     if (state.hasSource) {
-                        IconButton(onClick = { calendarMode = !calendarMode }) {
+                        IconButton(onClick = {
+                            calendarMode = !calendarMode
+                            if (calendarMode) boardMode = false
+                        }) {
                             Icon(
                                 if (calendarMode) Icons.AutoMirrored.Filled.List else Icons.Default.DateRange,
                                 contentDescription = if (calendarMode) "List view" else "Calendar view"
+                            )
+                        }
+                        IconButton(onClick = {
+                            boardMode = !boardMode
+                            if (boardMode) calendarMode = false
+                        }) {
+                            Icon(
+                                if (boardMode) Icons.AutoMirrored.Filled.List else Icons.Default.Menu,
+                                contentDescription = if (boardMode) "List view" else "Board view"
                             )
                         }
                     }
@@ -332,6 +387,14 @@ private fun MainScreen(
                             text = { Text("Research") },
                             onClick = { moreMenu = false; onOpenNotes(NotesRepository.Section.RESEARCH) }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Brain dump") },
+                            onClick = { moreMenu = false; onBrainDump() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Weekly review") },
+                            onClick = { moreMenu = false; onWeeklyReview() }
+                        )
                     }
                 }
             )
@@ -351,10 +414,24 @@ private fun MainScreen(
                 ErrorBanner(message = message, onDismiss = onDismissMessage)
             }
             if (state.hasSource) {
+                SavedFiltersRow(
+                    filters = state.savedFilters,
+                    activeName = state.activeSavedName,
+                    onApply = onApplySavedFilter,
+                    onDelete = onDeleteSavedFilter,
+                    onSaveCurrent = onSaveCurrentFilter
+                )
                 if (state.projectTags.isNotEmpty()) ProjectRow(state.projectTags, state.project, onProject)
                 SearchField(state.search, onSearch)
             }
             when {
+                state.hasSource && boardMode -> KanbanBoard(
+                    state = state,
+                    onToggle = onToggle,
+                    onOpenTask = onOpenTask,
+                    onWorkTag = onWorkTag
+                )
+
                 state.hasSource && calendarMode -> TaskCalendar(
                     state = state,
                     onToggle = onToggle,

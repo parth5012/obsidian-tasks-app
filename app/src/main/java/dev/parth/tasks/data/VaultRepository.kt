@@ -194,6 +194,27 @@ class VaultRepository(private val context: Context) {
     }
 
     /**
+     * Inserts [newLines] directly after the first line equal to [anchorLine],
+     * after re-reading the file. Backs up the old content first.
+     * Throws [IllegalStateException] when the anchor line is gone.
+     */
+    fun insertLinesAfter(source: TaskSource, anchorLine: String, newLines: List<String>): String {
+        val current = read(source)
+        val lines = current.split("\n").toMutableList()
+        val index = lines.indexOf(anchorLine)
+        if (index < 0) throw IllegalStateException(
+            "Task changed on disk. Your edit was not saved. Refresh and try again."
+        )
+        val eol = if (current.contains("\r\n")) "\r" else ""
+        lines.addAll(index + 1, newLines.map { it + eol })
+        val updated = lines.joinToString("\n")
+        backup(current)
+        write(source, updated)
+        notifyWidgets()
+        return updated
+    }
+
+    /**
      * Replaces the whole task file with [content], after re-reading and backing
      * up what is currently on disk. Used when restoring a backup.
      *

@@ -42,6 +42,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.parth.tasks.AiAction
 import dev.parth.tasks.data.Priority
+import dev.parth.tasks.reminders.ReminderTime
 import dev.parth.tasks.data.Task
 import dev.parth.tasks.data.TaskStatus
 import java.time.Instant
@@ -86,9 +89,15 @@ fun TaskDetailSheet(
     aiBusy: Boolean = false,
     aiResult: String? = null,
     aiStatus: String? = null,
+    aiSteps: List<String>? = null,
     onAiAction: (AiAction) -> Unit = {},
     onApplyAi: () -> Unit = {},
-    onDiscardAi: () -> Unit = {}
+    onDiscardAi: () -> Unit = {},
+    onBreakIntoSubtasks: () -> Unit = {},
+    onAddSubtask: (String) -> Unit = {},
+    onAddAllSubtasks: () -> Unit = {},
+    onDiscardSteps: () -> Unit = {},
+    onSetReminder: (java.time.LocalTime?) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -98,6 +107,8 @@ fun TaskDetailSheet(
     var start by remember { mutableStateOf(task.start) }
     var priority by remember { mutableStateOf(task.priority) }
     var dateField by remember { mutableStateOf<DateField?>(null) }
+    var reminderTime by remember { mutableStateOf(ReminderTime.parseReminderTime(task.raw)) }
+    var timePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var detailsExpanded by remember { mutableStateOf(false) }
     var rawExpanded by remember { mutableStateOf(false) }
@@ -152,6 +163,30 @@ fun TaskDetailSheet(
             DateRow(DateField.SCHEDULED, scheduled, onPick = { dateField = DateField.SCHEDULED }, onClear = { scheduled = null })
             DateRow(DateField.START, start, onPick = { dateField = DateField.START }, onClear = { start = null })
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { timePicker = true }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Reminder", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(
+                    reminderTime?.toString() ?: "9:00 (default)",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (reminderTime != null) {
+                    IconButton(onClick = {
+                        reminderTime = null
+                        onSetReminder(null)
+                    }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear reminder")
+                    }
+                }
+            }
+
             Text("Priority", style = MaterialTheme.typography.labelMedium)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -179,6 +214,12 @@ fun TaskDetailSheet(
                         label = { Text(action.label) }
                     )
                 }
+                FilterChip(
+                    selected = false,
+                    onClick = onBreakIntoSubtasks,
+                    enabled = !aiBusy,
+                    label = { Text("Subtasks") }
+                )
             }
             if (aiBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -212,6 +253,32 @@ fun TaskDetailSheet(
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            aiSteps?.let { steps ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("Suggested subtasks", style = MaterialTheme.typography.labelMedium)
+                        steps.forEach { step ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(step, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { onAddSubtask(step) }) { Text("Add") }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onDiscardSteps) { Text("Discard") }
+                            Spacer(Modifier.weight(1f))
+                            Button(onClick = onAddAllSubtasks, enabled = steps.isNotEmpty()) { Text("Add all") }
+                        }
+                    }
+                }
+            }
 
             AccordionSection(
                 title = "Details",
@@ -321,6 +388,32 @@ fun TaskDetailSheet(
                 DatePicker(state = pickerState)
             }
         }
+    }
+
+    if (timePicker) {
+        val pickerState = rememberTimePickerState(
+            initialHour = reminderTime?.hour ?: 9,
+            initialMinute = reminderTime?.minute ?: 0,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { timePicker = false },
+            title = { Text("Reminder time") },
+            text = { TimePicker(state = pickerState) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val time = java.time.LocalTime.of(pickerState.hour, pickerState.minute)
+                        reminderTime = time
+                        onSetReminder(time)
+                        timePicker = false
+                    }
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { timePicker = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (confirmDelete) {

@@ -15,8 +15,9 @@ object TasksParser {
     private val TASK_LINE = Regex("""^(\s*[-*]) \[(.)\](?: (.*))?$""")
 
     private val DATE_META = Regex("""(📅|⏳|🛫|✅|❌|➕)\s*(\d{4}-\d{2}-\d{2})""")
+    private val REMINDER_META = Regex("""⏰\s*\d{1,2}:\d{2}""")
     private val PRIORITY_META = Regex("""🔺|⏫|🔼|🔽|⏬""")
-    private val RECURRENCE_META = Regex("""🔁\s*(.+?)(?=\s*(?:🔺|⏫|🔼|🔽|⏬|📅|⏳|🛫|✅|❌|➕|🆔)|$)""")
+    private val RECURRENCE_META = Regex("""🔁\s*(.+?)(?=\s*(?:🔺|⏫|🔼|🔽|⏬|📅|⏳|🛫|✅|❌|➕|🆔|⏰)|$)""")
     private val BLOCK_ID_META = Regex("""🆔\s*\S+""")
     private val TAG = Regex("""(?:^|\s)(#[^\s#]+)""")
     private val WHITESPACE = Regex("""\s+""")
@@ -25,6 +26,7 @@ object TasksParser {
     internal fun metadataRanges(body: String): List<IntRange> {
         val ranges = mutableListOf<IntRange>()
         DATE_META.findAll(body).forEach { ranges += it.range }
+        REMINDER_META.findAll(body).forEach { ranges += it.range }
         PRIORITY_META.findAll(body).forEach { ranges += it.range }
         RECURRENCE_META.findAll(body).forEach { ranges += it.range }
         BLOCK_ID_META.findAll(body).forEach { ranges += it.range }

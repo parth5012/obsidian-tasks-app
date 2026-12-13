@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import dev.parth.tasks.data.DateKind
 import dev.parth.tasks.data.Backup
 import dev.parth.tasks.data.AiClient
+import dev.parth.tasks.data.AiPrompts
 import dev.parth.tasks.data.LineEdit
 import dev.parth.tasks.data.list as listBackups
 import dev.parth.tasks.data.read as readBackup
@@ -15,6 +16,8 @@ import dev.parth.tasks.data.restore as restoreBackup
 import dev.parth.tasks.export.IcsExporter
 import dev.parth.tasks.data.MarkdownFile
 import dev.parth.tasks.data.NotesRepository
+import dev.parth.tasks.data.SavedFilter
+import dev.parth.tasks.data.SavedFilters
 import dev.parth.tasks.data.Priority
 import dev.parth.tasks.data.Task
 import dev.parth.tasks.data.TaskSource
@@ -24,6 +27,7 @@ import dev.parth.tasks.data.TasksParser
 import dev.parth.tasks.data.VaultDiscovery
 import dev.parth.tasks.data.VaultRepository
 import dev.parth.tasks.reminders.Reminders
+import dev.parth.tasks.reminders.ReminderTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +76,14 @@ data class UiState(
     val aiBusy: Boolean = false,
     val aiResult: String? = null,
     val aiStatus: String? = null,
+    val aiSteps: List<String>? = null,
+    val brainDumpOpen: Boolean = false,
+    val brainDumpInput: String = "",
+    val brainDumpResults: List<String> = emptyList(),
+    val weeklyReviewOpen: Boolean = false,
+    val weeklyReviewText: String? = null,
+    val savedFilters: List<SavedFilter> = emptyList(),
+    val activeSavedName: String? = null,
     val message: String? = null,
     val mdFiles: List<MarkdownFile>? = null,
     val vaultUri: Uri? = null,
@@ -168,6 +180,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repo = VaultRepository(app)
     private val notesRepo = NotesRepository(app)
+    private val savedFilters = SavedFilters(app)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -191,7 +204,8 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                     defaultTag = repo.defaultTag(),
                     defaultTomorrow = repo.defaultTomorrow(),
                     aiEndpoint = repo.aiEndpoint(),
-                    aiToken = repo.aiToken()
+                    aiToken = repo.aiToken(),
+                    savedFilters = savedFilters.list()
                 )
             }
 
@@ -256,9 +270,49 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun setFilter(filter: TaskFilter) = _state.update { it.copy(filter = filter) }
-    fun setSearch(text: String) = _state.update { it.copy(search = text) }
-    fun setProject(tag: String?) = _state.update { it.copy(project = if (it.project == tag) null else tag) }
+    fun setFilter(filter: TaskFilter) = _state.update {
+        it.copy(filter = filter, activeSavedName = activeSavedFor(it.copy(filter = filter)))
+    }
+    fun setSearch(text: String) = _state.update {
+        it.copy(search = text, activeSavedName = activeSavedFor(it.copy(search = text)))
+    }
+    fun setProject(tag: String?) = _state.update {
+        val project = if (it.project == tag) null else tag
+        it.copy(project = project, activeSavedName = activeSavedFor(it.copy(project = project)))
+    }
+
+    private fun activeSavedFor(state: UiState): String? =
+        state.savedFilters.firstOrNull {
+            savedFilters.matches(it, state.filter.name, state.search, state.project)
+        }?.name
+
+    // ---- saved filters -----------------------------------------------------
+
+    fun applySavedFilter(saved: SavedFilter) {
+        val filter = TaskFilter.entries.firstOrNull { it.name == saved.filter } ?: TaskFilter.ALL
+        _state.update {
+            it.copy(filter = filter, search = saved.search, project = saved.project, activeSavedName = saved.name)
+        }
+    }
+
+    fun saveCurrentFilter(name: String) {
+        if (name.isBlank()) return
+        val current = _state.value
+        savedFilters.save(SavedFilter(name.trim(), current.filter.name, current.search, current.project))
+        _state.update {
+            it.copy(savedFilters = savedFilters.list(), activeSavedName = name.trim())
+        }
+    }
+
+    fun deleteSavedFilter(saved: SavedFilter) {
+        savedFilters.delete(saved.name)
+        _state.update {
+            it.copy(
+                savedFilters = savedFilters.list(),
+                activeSavedName = if (it.activeSavedName == saved.name) null else it.activeSavedName
+            )
+        }
+    }
 
     fun toggleDone(task: Task) {
         val today = LocalDate.now()
@@ -519,6 +573,144 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardAiResult() = _state.update { it.copy(aiResult = null) }
+
+    // ---- AI tools: brain dump, subtasks, weekly review ---------------------
+
+    fun openBrainDump() = _state.update {
+        it.copy(brainDumpOpen = true, brainDumpResults = emptyList(), aiStatus = null)
+    }
+
+    fun closeBrainDump() = _state.update {
+        it.copy(brainDumpOpen = false, brainDumpInput = "", brainDumpResults = emptyList(), aiBusy = false)
+    }
+
+    fun setBrainDumpInput(text: String) = _state.update { it.copy(brainDumpInput = text) }
+
+    fun convertBrainDump() {
+        val input = _state.value.brainDumpInput.trim()
+        if (input.isEmpty()) return
+        val endpoint = requireAiEndpoint() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true, brainDumpResults = emptyList()) }
+            val prompt = AiPrompts.brainDumpPrompt(input, LocalDate.now(), _state.value.defaultTag)
+            runCatching { withContext(Dispatchers.IO) { AiClient(endpoint, _state.value.aiToken).chat(prompt) } }
+                .onSuccess { answer ->
+                    val lines = AiPrompts.parseTaskLines(answer)
+                    _state.update {
+                        it.copy(
+                            aiBusy = false,
+                            brainDumpResults = lines,
+                            aiStatus = if (lines.isEmpty()) "The model returned no tasks" else null
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(aiBusy = false, message = e.message ?: "Brain dump failed") }
+                }
+        }
+    }
+
+    fun addBrainDumpTasks(lines: List<String>) {
+        if (lines.isEmpty()) {
+            closeBrainDump()
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    // Prepend in reverse so the model's order is kept on top.
+                    lines.asReversed().forEach { line -> repo.applyEdits(source, prependLine = line) }
+                }
+            }.onSuccess {
+                closeBrainDump()
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Failed to add tasks") }
+            }
+        }
+    }
+
+    fun openWeeklyReview() = _state.update {
+        it.copy(weeklyReviewOpen = true, weeklyReviewText = null, aiStatus = null)
+    }
+
+    fun closeWeeklyReview() = _state.update {
+        it.copy(weeklyReviewOpen = false, weeklyReviewText = null, aiBusy = false)
+    }
+
+    fun runWeeklyReview() {
+        val endpoint = requireAiEndpoint() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true) }
+            val prompt = AiPrompts.weeklyReviewPrompt(_state.value.tasks, LocalDate.now())
+            runCatching { withContext(Dispatchers.IO) { AiClient(endpoint, _state.value.aiToken).chat(prompt) } }
+                .onSuccess { answer ->
+                    _state.update { it.copy(aiBusy = false, weeklyReviewText = AiPrompts.parseReview(answer)) }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(aiBusy = false, message = e.message ?: "Weekly review failed") }
+                }
+        }
+    }
+
+    /** Asks the model for concrete subtasks of [task] and stores them for review. */
+    fun breakIntoSubtasks(task: Task) {
+        val endpoint = requireAiEndpoint() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true, aiSteps = emptyList()) }
+            val prompt = AiPrompts.subtaskPrompt(task.title, task.tags)
+            runCatching { withContext(Dispatchers.IO) { AiClient(endpoint, _state.value.aiToken).chat(prompt) } }
+                .onSuccess { answer ->
+                    val steps = AiPrompts.parseSteps(answer)
+                    _state.update {
+                        it.copy(
+                            aiBusy = false,
+                            aiSteps = steps,
+                            aiStatus = if (steps.isEmpty()) "The model returned no steps" else null
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(aiBusy = false, message = e.message ?: "Subtask request failed") }
+                }
+        }
+    }
+
+    fun discardAiSteps() = _state.update { it.copy(aiSteps = null) }
+
+    /** Inserts [step] as an indented subtask line right under [task]. */
+    fun addSubtask(task: Task, step: String) {
+        viewModelScope.launch {
+            var before: String? = null
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    before = repo.read(source)
+                    repo.insertLinesAfter(source, task.raw, listOf("    - [ ] $step"))
+                }
+            }.onSuccess {
+                _state.update { it.copy(undo = before?.let { b -> UndoState("Subtask added", b) }) }
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Failed to add subtask") }
+            }
+        }
+    }
+
+    /** Set or clear the ⏰ reminder time on a task, then re-arm alarms. */
+    fun setReminderTime(task: Task, time: java.time.LocalTime?) {
+        apply(listOf(LineEdit(task.raw, task.lineIndex) { line -> ReminderTime.setReminderTime(line, time) }))
+    }
+
+    private fun requireAiEndpoint(): String? {
+        val endpoint = _state.value.aiEndpoint
+        if (endpoint.isBlank()) {
+            _state.update { it.copy(aiStatus = "Set an AI endpoint in Settings first") }
+            return null
+        }
+        return endpoint
+    }
 
     fun clearMessage() = _state.update { it.copy(message = null) }
 
