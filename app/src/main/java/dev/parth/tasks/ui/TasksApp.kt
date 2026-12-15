@@ -264,8 +264,8 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
         TaskDetailSheet(
             task = task,
             onDismiss = { detailTask = null },
-            onSave = { title, due, scheduled, start, priority ->
-                vm.saveTask(task, title, due, scheduled, start, priority)
+            onSave = { title, due, scheduled, start, priority, reminder ->
+                vm.saveTask(task, title, due, scheduled, start, priority, reminder)
                 detailTask = null
             },
             onDelete = {
@@ -288,8 +288,7 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
                 state.aiSteps?.forEach { step -> vm.addSubtask(task, step) }
                 vm.discardAiSteps()
             },
-            onDiscardSteps = vm::discardAiSteps,
-            onSetReminder = { time -> vm.setReminderTime(task, time) }
+            onDiscardSteps = vm::discardAiSteps
         )
     }
 }

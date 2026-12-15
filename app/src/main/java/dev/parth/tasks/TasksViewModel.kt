@@ -343,7 +343,8 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         due: LocalDate?,
         scheduled: LocalDate?,
         start: LocalDate?,
-        priority: Priority
+        priority: Priority,
+        reminder: java.time.LocalTime? = null
     ) {
         val edit = LineEdit(original.raw, original.lineIndex) { line ->
             var out = TasksEditor.setTitle(line, title)
@@ -351,9 +352,10 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
             out = TasksEditor.setDate(out, DateKind.SCHEDULED, scheduled)
             out = TasksEditor.setDate(out, DateKind.START, start)
             out = TasksEditor.setPriority(out, priority)
+            out = ReminderTime.setReminderTime(out, reminder)
             out
         }
-        apply(listOf(edit))
+        apply(listOf(edit), undoLabel = "Task saved")
     }
 
     fun deleteTask(task: Task) = apply(listOf(LineEdit(task.raw, task.lineIndex) { null }), undoLabel = "Task deleted")
@@ -615,12 +617,24 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
             closeBrainDump()
             return
         }
+        // Skip lines whose title already exists (or repeats within the batch).
+        val known = _state.value.tasks.map { it.title.lowercase().trim() }.toMutableSet()
+        val fresh = lines.filter { line ->
+            val title = TasksParser.parseLine(line, 0)?.title?.lowercase()?.trim() ?: line.lowercase().trim()
+            known.add(title)
+        }
+        if (fresh.isEmpty()) {
+            _state.update {
+                it.copy(brainDumpOpen = false, brainDumpInput = "", brainDumpResults = emptyList(), aiStatus = "All of these already exist")
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val source = repo.source() ?: throw IllegalStateException("No task file selected")
                     // Prepend in reverse so the model's order is kept on top.
-                    lines.asReversed().forEach { line -> repo.applyEdits(source, prependLine = line) }
+                    fresh.asReversed().forEach { line -> repo.applyEdits(source, prependLine = line) }
                 }
             }.onSuccess {
                 closeBrainDump()

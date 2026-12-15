@@ -84,7 +84,7 @@ private enum class DateField(val label: String) {
 fun TaskDetailSheet(
     task: Task,
     onDismiss: () -> Unit,
-    onSave: (title: String, due: LocalDate?, scheduled: LocalDate?, start: LocalDate?, priority: Priority) -> Unit,
+    onSave: (title: String, due: LocalDate?, scheduled: LocalDate?, start: LocalDate?, priority: Priority, reminder: java.time.LocalTime?) -> Unit,
     onDelete: () -> Unit,
     aiBusy: Boolean = false,
     aiResult: String? = null,
@@ -97,7 +97,6 @@ fun TaskDetailSheet(
     onAddSubtask: (String) -> Unit = {},
     onAddAllSubtasks: () -> Unit = {},
     onDiscardSteps: () -> Unit = {},
-    onSetReminder: (java.time.LocalTime?) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -180,7 +179,6 @@ fun TaskDetailSheet(
                 if (reminderTime != null) {
                     IconButton(onClick = {
                         reminderTime = null
-                        onSetReminder(null)
                     }) {
                         Icon(Icons.Default.Close, contentDescription = "Clear reminder")
                     }
@@ -345,7 +343,7 @@ fun TaskDetailSheet(
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDismiss) { Text("Cancel") }
-                Button(onClick = { onSave(title, due, scheduled, start, priority) }) { Text("Save") }
+                Button(onClick = { onSave(title, due, scheduled, start, priority, reminderTime) }) { Text("Save") }
             }
         }
     }
@@ -405,7 +403,6 @@ fun TaskDetailSheet(
                     onClick = {
                         val time = java.time.LocalTime.of(pickerState.hour, pickerState.minute)
                         reminderTime = time
-                        onSetReminder(time)
                         timePicker = false
                     }
                 ) { Text("OK") }
