@@ -56,8 +56,14 @@ data class Task(
     val cancelled: LocalDate?,
     val created: LocalDate?,
     val recurrence: String?,
+    /**
+     * The `🆔 id` value. In the Tasks plugin `🆔` is the task id, and this field
+     * already holds it; it is also what `⛔ depends on` entries refer to.
+     */
     val blockId: String?,
-    val priority: Priority
+    val priority: Priority,
+    /** Ids listed after `⛔` (depends on). Empty when the task has no dependency. */
+    val dependsOn: List<String> = emptyList()
 ) {
     val isCompleted: Boolean
         get() = status == TaskStatus.DONE || status == TaskStatus.CANCELLED

@@ -60,9 +60,9 @@ private val COLUMN_WIDTH = 280.dp
  * search text and project tag are still applied, since they narrow the whole
  * board rather than one lane.
  *
- * A task can sit in more than one lane on purpose: a dated task tagged #working
- * shows in both Today and Working, matching how the Obsidian Kanban note groups
- * by status while dates stay visible.
+ * A task belongs to exactly one lane: Review, then Working, then Overdue,
+ * Today and finally Inbox. A #working task dated today shows only in Working,
+ * so the same task never appears twice on the board.
  */
 @Composable
 fun KanbanBoard(
@@ -74,32 +74,22 @@ fun KanbanBoard(
     val today = LocalDate.now()
     val tasks = state.boardTasks()
     val openTasks = tasks.filter { !it.isCompleted }
+    fun laneOf(task: Task): String = when {
+        task.tags.contains("#review") -> "Review"
+        task.tags.contains("#working") -> "Working"
+        task.relevantDate?.isBefore(today) == true -> "Overdue"
+        task.relevantDate == today -> "Today"
+        task.relevantDate == null -> "Inbox"
+        else -> "Upcoming"
+    }
+    fun inLane(label: String) = openTasks.filter { laneOf(it) == label }.sortedForBoard()
     val columns = listOf(
-        KanbanColumn(
-            label = "Overdue",
-            color = MaterialTheme.colorScheme.error,
-            tasks = openTasks.filter { it.relevantDate?.isBefore(today) == true }.sortedForBoard()
-        ),
-        KanbanColumn(
-            label = "Today",
-            color = MaterialTheme.colorScheme.primary,
-            tasks = openTasks.filter { it.relevantDate == today }.sortedForBoard()
-        ),
-        KanbanColumn(
-            label = "Inbox",
-            color = MaterialTheme.colorScheme.outline,
-            tasks = openTasks.filter { it.relevantDate == null }.sortedForBoard()
-        ),
-        KanbanColumn(
-            label = "Working",
-            color = MaterialTheme.colorScheme.tertiary,
-            tasks = openTasks.filter { it.tags.contains("#working") }.sortedForBoard()
-        ),
-        KanbanColumn(
-            label = "Review",
-            color = MaterialTheme.colorScheme.secondary,
-            tasks = openTasks.filter { it.tags.contains("#review") }.sortedForBoard()
-        ),
+        KanbanColumn(label = "Overdue", color = MaterialTheme.colorScheme.error, tasks = inLane("Overdue")),
+        KanbanColumn(label = "Today", color = MaterialTheme.colorScheme.primary, tasks = inLane("Today")),
+        KanbanColumn(label = "Inbox", color = MaterialTheme.colorScheme.outline, tasks = inLane("Inbox")),
+        KanbanColumn(label = "Working", color = MaterialTheme.colorScheme.tertiary, tasks = inLane("Working")),
+        KanbanColumn(label = "Review", color = MaterialTheme.colorScheme.secondary, tasks = inLane("Review")),
+        KanbanColumn(label = "Upcoming", color = MaterialTheme.colorScheme.tertiary, tasks = inLane("Upcoming")),
         KanbanColumn(
             label = "Done",
             color = DONE_GREEN,

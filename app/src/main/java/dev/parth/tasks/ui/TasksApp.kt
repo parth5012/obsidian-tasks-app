@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Menu
@@ -94,6 +95,7 @@ import dev.parth.tasks.TaskFilter
 import dev.parth.tasks.TasksViewModel
 import dev.parth.tasks.UiState
 import dev.parth.tasks.data.MarkdownFile
+import dev.parth.tasks.data.Dependencies
 import dev.parth.tasks.data.NotesRepository
 import dev.parth.tasks.data.SavedFilter
 import dev.parth.tasks.export.IcsExporter
@@ -190,7 +192,7 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onFilter = vm::setFilter,
             onSearch = vm::setSearch,
             onProject = vm::setProject,
-            onToggle = vm::toggleDone,
+            onToggle = vm::requestToggle,
             onOpenTask = { detailTask = it },
             onAdd = { text, date ->
                 if (date != null) vm.createTask(title = text, due = date) else vm.addTask(text)
@@ -209,7 +211,9 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onWeeklyReview = vm::openWeeklyReview,
             onApplySavedFilter = vm::applySavedFilter,
             onSaveCurrentFilter = vm::saveCurrentFilter,
-            onDeleteSavedFilter = vm::deleteSavedFilter
+            onDeleteSavedFilter = vm::deleteSavedFilter,
+            onCompleteTasks = vm::completeTasks,
+            onDeleteTasks = vm::deleteTasks
         )
     }
 
@@ -238,8 +242,26 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
         )
     }
 
-    addSheetPrefill?.let { prefill ->
-        AddTaskSheet(
+    state.confirmComplete?.let { task ->
+        AlertDialog(
+            onDismissRequest = vm::dismissCompleteConfirm,
+            title = { Text("Task is blocked") },
+            text = {
+                Text(
+                    (Dependencies.describe(task, state.tasks) ?: "Another open task depends on this one.")
+                        + "\n\nComplete anyway?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = vm::confirmCompleteTask) { Text("Complete anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::dismissCompleteConfirm) { Text("Cancel") }
+            }
+        )
+    }
+
+    addSheetPrefill?.let { prefill ->        AddTaskSheet(
             initialTitle = prefill,
             defaultTag = state.defaultTag,
             knownTags = state.allTags,
@@ -264,8 +286,8 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
         TaskDetailSheet(
             task = task,
             onDismiss = { detailTask = null },
-            onSave = { title, due, scheduled, start, priority ->
-                vm.saveTask(task, title, due, scheduled, start, priority)
+            onSave = { title, due, scheduled, start, priority, reminder ->
+                vm.saveTask(task, title, due, scheduled, start, priority, reminder)
                 detailTask = null
             },
             onDelete = {
@@ -276,6 +298,7 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             aiResult = state.aiResult,
             aiStatus = state.aiStatus,
             aiSteps = state.aiSteps,
+            dependencyText = Dependencies.describe(task, state.tasks),
             onAiAction = { action -> vm.runAiAction(task, action) },
             onApplyAi = {
                 vm.applyAiResult(task)
@@ -288,8 +311,7 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
                 state.aiSteps?.forEach { step -> vm.addSubtask(task, step) }
                 vm.discardAiSteps()
             },
-            onDiscardSteps = vm::discardAiSteps,
-            onSetReminder = { time -> vm.setReminderTime(task, time) }
+            onDiscardSteps = vm::discardAiSteps
         )
     }
 }
@@ -326,11 +348,15 @@ private fun MainScreen(
     onSaveCurrentFilter: (String) -> Unit,
     onDeleteSavedFilter: (SavedFilter) -> Unit,
     onBrainDump: () -> Unit,
-    onWeeklyReview: () -> Unit
+    onWeeklyReview: () -> Unit,
+    onCompleteTasks: (List<Task>) -> Unit,
+    onDeleteTasks: (List<Task>) -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
     var boardMode by rememberSaveable { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<Set<Int>?>(null) }
+    var pendingDelete by remember { mutableStateOf<Set<Int>?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -366,6 +392,14 @@ private fun MainScreen(
                             Icon(
                                 if (boardMode) Icons.AutoMirrored.Filled.List else Icons.Default.Menu,
                                 contentDescription = if (boardMode) "List view" else "Board view"
+                            )
+                        }
+                        IconButton(onClick = {
+                            selection = if (selection == null) emptySet() else null
+                        }) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = if (selection == null) "Select tasks" else "Exit selection"
                             )
                         }
                     }
@@ -424,6 +458,17 @@ private fun MainScreen(
                 if (state.projectTags.isNotEmpty()) ProjectRow(state.projectTags, state.project, onProject)
                 SearchField(state.search, onSearch)
             }
+            selection?.let { sel ->
+                SelectionActionBar(
+                    count = sel.size,
+                    onClose = { selection = null },
+                    onComplete = {
+                        onCompleteTasks(state.tasks.filter { it.lineIndex in sel })
+                        selection = null
+                    },
+                    onDelete = { pendingDelete = sel }
+                )
+            }
             when {
                 state.hasSource && boardMode -> KanbanBoard(
                     state = state,
@@ -450,8 +495,40 @@ private fun MainScreen(
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
                     items(state.visibleTasks, key = { it.lineIndex }) { task ->
-                        TaskRow(task = task, onToggle = { onToggle(task) }, onClick = { onOpenTask(task) }, onWorkTag = { tag -> onWorkTag(task, tag) })
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        val selected = selection?.contains(task.lineIndex) == true
+                        SwipeableRow(
+                            onComplete = { onToggle(task) },
+                            onDelete = { pendingDelete = setOf(task.lineIndex) }
+                        ) { rowModifier ->
+                            TaskRow(
+                                task = task,
+                                onToggle = {
+                                    if (selection != null) {
+                                        selection = toggleSelection(selection!!, task.lineIndex)
+                                    } else {
+                                        onToggle(task)
+                                    }
+                                },
+                                onClick = {
+                                    if (selection != null) {
+                                        selection = toggleSelection(selection!!, task.lineIndex)
+                                    } else {
+                                        onOpenTask(task)
+                                    }
+                                },
+                                onWorkTag = { tag -> onWorkTag(task, tag) },
+                                modifier = rowModifier,
+                                blockedText = Dependencies.describe(task, state.tasks)
+                            )
+                        }
+                        if (selected) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.primary,
+                                thickness = 2.dp
+                            )
+                        } else {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        }
                     }
                 }
 
@@ -465,6 +542,27 @@ private fun MainScreen(
                 )
             }
         }
+    }
+
+    val toDelete = pendingDelete
+    if (toDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete ${toDelete.size} task(s)?") },
+            text = { Text("They are removed from your task file. A backup is kept and Undo is offered.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteTasks(state.tasks.filter { it.lineIndex in toDelete })
+                        pendingDelete = null
+                        selection = null
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -562,12 +660,14 @@ internal fun TaskRow(
     task: Task,
     onToggle: () -> Unit,
     onClick: () -> Unit,
-    onWorkTag: ((String?) -> Unit)? = null
+    onWorkTag: ((String?) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    blockedText: String? = null
 ) {
     val today = LocalDate.now()
     var menu by remember { mutableStateOf(false) }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = onClick,
@@ -613,6 +713,7 @@ internal fun TaskRow(
                     task.priority.emoji?.let { MetaChip(it) }
                     task.recurrence?.let { MetaChip("🔁 $it") }
                     task.tags.take(3).forEach { MetaChip(it, color = MaterialTheme.colorScheme.secondaryContainer) }
+                    blockedText?.let { MetaChip("⛔ Blocked", color = MaterialTheme.colorScheme.errorContainer) }
                 }
             }
         }

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import dev.parth.tasks.data.DateKind
 import dev.parth.tasks.data.Backup
 import dev.parth.tasks.data.AiClient
+import dev.parth.tasks.data.Dependencies
 import dev.parth.tasks.data.AiPrompts
 import dev.parth.tasks.data.LineEdit
 import dev.parth.tasks.data.list as listBackups
@@ -16,6 +17,7 @@ import dev.parth.tasks.data.restore as restoreBackup
 import dev.parth.tasks.export.IcsExporter
 import dev.parth.tasks.data.MarkdownFile
 import dev.parth.tasks.data.NotesRepository
+import dev.parth.tasks.data.OnComplete
 import dev.parth.tasks.data.SavedFilter
 import dev.parth.tasks.data.SavedFilters
 import dev.parth.tasks.data.Priority
@@ -84,6 +86,7 @@ data class UiState(
     val weeklyReviewText: String? = null,
     val savedFilters: List<SavedFilter> = emptyList(),
     val activeSavedName: String? = null,
+    val confirmComplete: Task? = null,
     val message: String? = null,
     val mdFiles: List<MarkdownFile>? = null,
     val vaultUri: Uri? = null,
@@ -316,10 +319,32 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleDone(task: Task) {
         val today = LocalDate.now()
-        val edit = LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.toggleDone(line, today) }
         val next = if (task.status == TaskStatus.TODO) TasksEditor.nextOccurrence(task, today) else null
+        if (next != null && TasksEditor.onComplete(task) == OnComplete.DELETE) {
+            // 🏁 delete: the completed instance is replaced by the next one.
+            apply(listOf(LineEdit(task.raw, task.lineIndex) { next }), undoLabel = "Task completed")
+            return
+        }
+        val edit = LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.toggleDone(line, today) }
         apply(listOf(edit), appendLine = next, undoLabel = if (task.isCompleted) "Task reopened" else "Task completed")
     }
+
+    /** Completes [task], but asks for confirmation first when another open task blocks it. */
+    fun requestToggle(task: Task) {
+        if (!task.isCompleted && Dependencies.isBlocked(task, _state.value.tasks)) {
+            _state.update { it.copy(confirmComplete = task) }
+        } else {
+            toggleDone(task)
+        }
+    }
+
+    fun confirmCompleteTask() {
+        val task = _state.value.confirmComplete
+        _state.update { it.copy(confirmComplete = null) }
+        task?.let(::toggleDone)
+    }
+
+    fun dismissCompleteConfirm() = _state.update { it.copy(confirmComplete = null) }
 
     /** Set or clear the work-state tag (#working / #review) on a task. */
     fun setWorkTag(task: Task, tag: String?) {
@@ -343,7 +368,8 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         due: LocalDate?,
         scheduled: LocalDate?,
         start: LocalDate?,
-        priority: Priority
+        priority: Priority,
+        reminder: java.time.LocalTime? = null
     ) {
         val edit = LineEdit(original.raw, original.lineIndex) { line ->
             var out = TasksEditor.setTitle(line, title)
@@ -351,12 +377,32 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
             out = TasksEditor.setDate(out, DateKind.SCHEDULED, scheduled)
             out = TasksEditor.setDate(out, DateKind.START, start)
             out = TasksEditor.setPriority(out, priority)
+            out = ReminderTime.setReminderTime(out, reminder)
             out
         }
-        apply(listOf(edit))
+        apply(listOf(edit), undoLabel = "Task saved")
     }
 
     fun deleteTask(task: Task) = apply(listOf(LineEdit(task.raw, task.lineIndex) { null }), undoLabel = "Task deleted")
+
+    /** Completes several tasks in one write (recurring ones regenerate too). */
+    fun completeTasks(tasks: List<Task>) {
+        val today = LocalDate.now()
+        val open = tasks.filter { !it.isCompleted }
+        if (open.isEmpty()) return
+        val edits = open.map { task ->
+            LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.toggleDone(line, today) }
+        }
+        val nextLines = open.filter { it.status == TaskStatus.TODO }
+            .mapNotNull { TasksEditor.nextOccurrence(it, today) }
+        apply(edits, appendLine = nextLines.joinToString("\n").ifEmpty { null }, undoLabel = "Tasks completed")
+    }
+
+    /** Deletes several tasks in one write. */
+    fun deleteTasks(tasks: List<Task>) {
+        if (tasks.isEmpty()) return
+        apply(tasks.map { LineEdit(it.raw, it.lineIndex) { null } }, undoLabel = "Tasks deleted")
+    }
 
     fun addTask(title: String) {
         if (title.isBlank()) return
@@ -615,12 +661,29 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
             closeBrainDump()
             return
         }
+        // Skip lines whose title already exists (or repeats within the batch).
+        val known = _state.value.tasks.map { it.title.lowercase().trim() }.toMutableSet()
+        val fresh = lines.filter { line ->
+            val title = TasksParser.parseLine(line, 0)?.title?.lowercase()?.trim() ?: line.lowercase().trim()
+            known.add(title)
+        }
+        if (fresh.isEmpty()) {
+            _state.update {
+                it.copy(
+                    brainDumpOpen = false,
+                    brainDumpInput = "",
+                    brainDumpResults = emptyList(),
+                    aiStatus = "All of these already exist"
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val source = repo.source() ?: throw IllegalStateException("No task file selected")
                     // Prepend in reverse so the model's order is kept on top.
-                    lines.asReversed().forEach { line -> repo.applyEdits(source, prependLine = line) }
+                    fresh.asReversed().forEach { line -> repo.applyEdits(source, prependLine = line) }
                 }
             }.onSuccess {
                 closeBrainDump()

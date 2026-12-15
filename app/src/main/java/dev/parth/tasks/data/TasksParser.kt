@@ -17,8 +17,16 @@ object TasksParser {
     private val DATE_META = Regex("""(📅|⏳|🛫|✅|❌|➕)\s*(\d{4}-\d{2}-\d{2})""")
     private val REMINDER_META = Regex("""⏰\s*\d{1,2}:\d{2}""")
     private val PRIORITY_META = Regex("""🔺|⏫|🔼|🔽|⏬""")
-    private val RECURRENCE_META = Regex("""🔁\s*(.+?)(?=\s*(?:🔺|⏫|🔼|🔽|⏬|📅|⏳|🛫|✅|❌|➕|🆔|⏰)|$)""")
+    private val RECURRENCE_META = Regex("""🔁\s*(.+?)(?=\s*(?:🔺|⏫|🔼|🔽|⏬|📅|⏳|🛫|✅|❌|➕|🆔|⏰|⛔)|$)""")
     private val BLOCK_ID_META = Regex("""🆔\s*\S+""")
+    /**
+     * `⛔ id, id2` or `⛔ id1 id2`. The id list stops at the next metadata marker so a
+     * trailing `📅 2026-12-04` is not mistaken for an id. Ids may carry a leading `#`;
+     * that is normalized away when matching (see [Dependencies]).
+     */
+    private val DEPENDS_META =
+        Regex("""⛔\s*([^\s,]+(?:[\s,]+[^\s,]+)*?)(?=\s*(?:🔺|⏫|🔼|🔽|⏬|📅|⏳|🛫|✅|❌|➕|🆔|⏰|🔁)|$)""")
+    private val ID_SEPARATOR = Regex("""[,\s]+""")
     private val TAG = Regex("""(?:^|\s)(#[^\s#]+)""")
     private val WHITESPACE = Regex("""\s+""")
 
@@ -30,6 +38,7 @@ object TasksParser {
         PRIORITY_META.findAll(body).forEach { ranges += it.range }
         RECURRENCE_META.findAll(body).forEach { ranges += it.range }
         BLOCK_ID_META.findAll(body).forEach { ranges += it.range }
+        DEPENDS_META.findAll(body).forEach { ranges += it.range }
         return ranges.sortedBy { it.first }
     }
 
@@ -72,6 +81,12 @@ object TasksParser {
         val priority = PRIORITY_META.find(body)?.value?.let(Priority::fromEmoji) ?: Priority.NORMAL
         val recurrence = RECURRENCE_META.find(body)?.groupValues?.get(1)?.trim()
         val blockId = BLOCK_ID_META.find(body)?.value?.removePrefix("🆔")?.trim()
+        val dependsOn = DEPENDS_META.find(body)?.groupValues?.get(1)
+            ?.split(ID_SEPARATOR)
+            ?.map { it.trim().trimStart('#') }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?: emptyList()
 
         return Task(
             lineIndex = lineIndex,
@@ -88,7 +103,8 @@ object TasksParser {
             created = dates[DateKind.CREATED],
             recurrence = recurrence,
             blockId = blockId,
-            priority = priority
+            priority = priority,
+            dependsOn = dependsOn
         )
     }
 
