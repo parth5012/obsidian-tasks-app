@@ -132,6 +132,46 @@ object AiPrompts {
     fun parseReview(answer: String): String =
         stripFences(answer).replace("\r\n", "\n").trim()
 
+    // ---- start work -------------------------------------------------------
+
+    /**
+     * Context for an agent run on [task]: the task itself, the notes and
+     * subtasks nested under it, and a few nearby open tasks for awareness.
+     */
+    fun startWorkPrompt(task: Task, notes: List<String>, nearby: List<String>): String = buildString {
+        appendLine("You are helping inside a personal todo list. Work on the task below.")
+        appendLine()
+        appendLine("Task line: ${task.raw.trim()}")
+        task.title.takeIf { it.isNotBlank() }?.let { appendLine("Title: $it") }
+        if (task.tags.isNotEmpty()) appendLine("Tags: ${task.tags.joinToString(" ")}")
+        listOfNotNull(task.due, task.scheduled, task.start).takeIf { it.isNotEmpty() }
+            ?.let { appendLine("Dates: ${it.joinToString(" ")}") }
+        if (notes.isNotEmpty()) {
+            appendLine()
+            appendLine("Notes and subtasks already under it:")
+            notes.take(10).forEach { appendLine("- $it") }
+        }
+        if (nearby.isNotEmpty()) {
+            appendLine()
+            appendLine("Other open tasks nearby (context only, do not work on them):")
+            nearby.take(8).forEach { appendLine("- $it") }
+        }
+        appendLine()
+        appendLine("Do the task as far as you can: give the concrete result (draft, research, plan or answer).")
+        appendLine("Rules: max 8 short lines; each line starts with \"- \"; no preamble, no headings, no code fences;")
+        appendLine("if it needs the user's decision, end with \"- Needs your input: <question>\".")
+    }
+
+    /** Keeps the agent answer as plain note lines (bullets preserved, fences dropped). */
+    fun parseWorkNotes(answer: String): List<String> =
+        stripFences(answer)
+            .replace("\r\n", "\n")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(10)
+            .toList()
+
     // ---- helpers ----------------------------------------------------------
 
     private fun StringBuilder.taskSection(heading: String, tasks: List<Task>) {

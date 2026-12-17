@@ -346,6 +346,71 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissCompleteConfirm() = _state.update { it.copy(confirmComplete = null) }
 
+    /**
+     * Real "Start work": tags the task #working, sends it (with its notes,
+     * subtasks and a little nearby context) to the agent, then stores the
+     * answer as notes under the task and moves it to #review.
+     */
+    fun startWork(task: Task) {
+        val endpoint = requireAiEndpoint() ?: return
+        if (!task.tags.contains("#working")) setWorkTag(task, "#working")
+        // The tag write above changes the line, so anchor later edits on the
+        // line as it will look on disk, not on the stale [task.raw].
+        val workingRaw = TasksEditor.setWorkTag(task.raw, "#working")
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true, aiStatus = "Agent working on it…") }
+            val source = repo.source()
+            val lines = withContext(Dispatchers.IO) {
+                source?.let { runCatching { repo.read(it) }.getOrNull() }?.split("\n") ?: emptyList()
+            }
+            val notes = subtaskLines(lines, task)
+            val nearby = _state.value.tasks
+                .filter { !it.isCompleted && it.lineIndex != task.lineIndex }
+                .sortedWith(compareBy({ it.relevantDate ?: LocalDate.MAX }, { it.priority.sortOrder }))
+                .take(8)
+                .map { it.raw.trim() }
+            val prompt = AiPrompts.startWorkPrompt(task, notes, nearby)
+            runCatching {
+                withContext(Dispatchers.IO) { AiClient(endpoint, _state.value.aiToken).chat(prompt) }
+            }.onSuccess { answer ->
+                val noteLines = AiPrompts.parseWorkNotes(answer).map { "    $it" }
+                withContext(Dispatchers.IO) {
+                    val src = repo.source() ?: return@withContext
+                    if (noteLines.isNotEmpty()) repo.insertLinesAfter(src, workingRaw, noteLines)
+                    repo.applyEdits(
+                        src,
+                        listOf(LineEdit(workingRaw, task.lineIndex) { line -> TasksEditor.setWorkTag(line, "#review") })
+                    )
+                }
+                _state.update { it.copy(aiBusy = false, aiStatus = "Agent finished - moved to Review") }
+                refresh()
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        aiBusy = false,
+                        aiStatus = "Start work failed - kept in Working, retry from the task menu",
+                        message = e.message
+                    )
+                }
+            }
+        }
+    }
+
+    /** The indented note/subtask lines directly under [task]. */
+    private fun subtaskLines(lines: List<String>, task: Task): List<String> {
+        val out = mutableListOf<String>()
+        var i = task.lineIndex + 1
+        while (i < lines.size && out.size < 10) {
+            val line = lines[i]
+            if (line.isBlank()) break
+            val indent = line.takeWhile { it == ' ' }.length
+            if (indent <= task.indent) break
+            out += line.trim()
+            i++
+        }
+        return out
+    }
+
     /** Set or clear the work-state tag (#working / #review) on a task. */
     fun setWorkTag(task: Task, tag: String?) {
         apply(listOf(LineEdit(task.raw, task.lineIndex) { line -> TasksEditor.setWorkTag(line, tag) }))

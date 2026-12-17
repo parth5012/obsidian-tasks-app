@@ -213,7 +213,8 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onSaveCurrentFilter = vm::saveCurrentFilter,
             onDeleteSavedFilter = vm::deleteSavedFilter,
             onCompleteTasks = vm::completeTasks,
-            onDeleteTasks = vm::deleteTasks
+            onDeleteTasks = vm::deleteTasks,
+            onStartWork = vm::startWork
         )
     }
 
@@ -350,7 +351,8 @@ private fun MainScreen(
     onBrainDump: () -> Unit,
     onWeeklyReview: () -> Unit,
     onCompleteTasks: (List<Task>) -> Unit,
-    onDeleteTasks: (List<Task>) -> Unit
+    onDeleteTasks: (List<Task>) -> Unit,
+    onStartWork: (Task) -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
     var boardMode by rememberSaveable { mutableStateOf(false) }
@@ -517,6 +519,7 @@ private fun MainScreen(
                                     }
                                 },
                                 onWorkTag = { tag -> onWorkTag(task, tag) },
+                                onStartWork = { onStartWork(task) },
                                 modifier = rowModifier,
                                 blockedText = Dependencies.describe(task, state.tasks)
                             )
@@ -661,6 +664,7 @@ internal fun TaskRow(
     onToggle: () -> Unit,
     onClick: () -> Unit,
     onWorkTag: ((String?) -> Unit)? = null,
+    onStartWork: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     blockedText: String? = null
 ) {
@@ -719,7 +723,10 @@ internal fun TaskRow(
         }
         if (menu) {
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Start work") }, onClick = { menu = false; onWorkTag?.invoke("#working") })
+                DropdownMenuItem(text = { Text("Start work") }, onClick = {
+                    menu = false
+                    if (onStartWork != null) onStartWork() else onWorkTag?.invoke("#working")
+                })
                 DropdownMenuItem(text = { Text("Needs review") }, onClick = { menu = false; onWorkTag?.invoke("#review") })
                 DropdownMenuItem(text = { Text("Clear work tag") }, onClick = { menu = false; onWorkTag?.invoke(null) })
             }
