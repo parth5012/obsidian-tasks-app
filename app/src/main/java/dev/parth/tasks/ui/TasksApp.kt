@@ -214,7 +214,8 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onDeleteSavedFilter = vm::deleteSavedFilter,
             onCompleteTasks = vm::completeTasks,
             onDeleteTasks = vm::deleteTasks,
-            onStartWork = vm::startWork
+            onStartWork = vm::startWork,
+            onAutoTomorrowChange = vm::setDefaultTomorrow
         )
     }
 
@@ -352,7 +353,8 @@ private fun MainScreen(
     onWeeklyReview: () -> Unit,
     onCompleteTasks: (List<Task>) -> Unit,
     onDeleteTasks: (List<Task>) -> Unit,
-    onStartWork: (Task) -> Unit
+    onStartWork: (Task) -> Unit,
+    onAutoTomorrowChange: (Boolean) -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
     var boardMode by rememberSaveable { mutableStateOf(false) }
@@ -437,7 +439,13 @@ private fun MainScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (state.hasSource) QuickAddBar(onAdd = onAdd, onOpenEditor = onOpenAddSheet, knownTags = state.allTags)
+            if (state.hasSource) QuickAddBar(
+                onAdd = onAdd,
+                onOpenEditor = onOpenAddSheet,
+                knownTags = state.allTags,
+                autoTomorrow = state.defaultTomorrow,
+                onAutoTomorrowChange = onAutoTomorrowChange
+            )
         }
     ) { padding ->
         Column(
@@ -490,7 +498,7 @@ private fun MainScreen(
                     CircularProgressIndicator()
                 }
 
-                state.hasSource && state.visibleTasks.isEmpty() -> EmptyState(state.filter)
+                state.hasSource && state.visibleTasks.isEmpty() -> EmptyState(state.filter, tips = state.tasks.isEmpty())
 
                 state.hasSource -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -753,7 +761,9 @@ private fun MetaChip(label: String, color: Color? = null) {
 private fun QuickAddBar(
     onAdd: (String, LocalDate?) -> Unit,
     onOpenEditor: (String) -> Unit,
-    knownTags: List<String>
+    knownTags: List<String>,
+    autoTomorrow: Boolean,
+    onAutoTomorrowChange: (Boolean) -> Unit
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     var startWork by rememberSaveable { mutableStateOf(false) }
@@ -766,7 +776,7 @@ private fun QuickAddBar(
         }
     }
     Surface(tonalElevation = 3.dp) {
-        Column {
+        Column(Modifier.navigationBarsPadding().imePadding()) {
             val tagQuery = InputSuggestions.trailingTag(text)
             val tagMatches = tagQuery?.let { InputSuggestions.matchingTags(knownTags, it) } ?: emptyList()
             val shortcut = InputSuggestions.findDateShortcut(text)
@@ -802,39 +812,52 @@ private fun QuickAddBar(
                     }
                 }
             }
+
             Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = startWork,
-                onClick = { startWork = !startWork },
-                label = { Text("Work") }
-            )
-            Spacer(Modifier.width(8.dp))
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Add a task") },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-                trailingIcon = {
-                    IconButton(onClick = { onOpenEditor(text) }) {
-                        Icon(Icons.Default.Create, contentDescription = "Open full editor")
-                    }
-                }
-            )
-            Spacer(Modifier.width(8.dp))
-            FilledIconButton(onClick = submit, enabled = text.isNotBlank()) {
-                Icon(Icons.Default.Add, contentDescription = "Add task")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = startWork,
+                    onClick = { startWork = !startWork },
+                    label = { Text("Work") }
+                )
+                FilterChip(
+                    selected = autoTomorrow,
+                    onClick = { onAutoTomorrowChange(!autoTomorrow) },
+                    label = { Text("⏳ Tomorrow") }
+                )
             }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Add a task · tom · #tag") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    trailingIcon = {
+                        IconButton(onClick = { onOpenEditor(text) }) {
+                            Icon(Icons.Default.Create, contentDescription = "Open full editor")
+                        }
+                    }
+                )
+                Spacer(Modifier.width(8.dp))
+                FilledIconButton(onClick = submit, enabled = text.isNotBlank()) {
+                    Icon(Icons.Default.Add, contentDescription = "Add task")
+                }
             }
         }
     }
@@ -878,7 +901,7 @@ private fun SetupCard(title: String, body: String, onRescan: () -> Unit, onChoos
 }
 
 @Composable
-private fun EmptyState(filter: TaskFilter) {
+private fun EmptyState(filter: TaskFilter, tips: Boolean = false) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -902,6 +925,29 @@ private fun EmptyState(filter: TaskFilter) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (tips) {
+            Spacer(Modifier.height(24.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Quick add tips", style = MaterialTheme.typography.titleSmall)
+                    listOf(
+                        "tom → due tomorrow, mon → due Monday",
+                        "Type #tag to get tag suggestions",
+                        "#working sends it to the Working filter",
+                        "The pencil icon opens the full task sheet"
+                    ).forEach {
+                        Text(
+                            "• $it",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

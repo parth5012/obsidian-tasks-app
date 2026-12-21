@@ -163,6 +163,23 @@ fun AddTaskSheet(
             DateRow(AddDateField.SCHEDULED, scheduled, onPick = { dateField = AddDateField.SCHEDULED }, onClear = { scheduled = null })
             DateRow(AddDateField.START, start, onPick = { dateField = AddDateField.START }, onClear = { start = null })
 
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val tomorrow = LocalDate.now().plusDays(1)
+                FilterChip(
+                    selected = scheduled == tomorrow,
+                    onClick = { scheduled = if (scheduled == tomorrow) null else tomorrow },
+                    label = { Text("⏳ Tomorrow") }
+                )
+                FilterChip(
+                    selected = due == tomorrow,
+                    onClick = { due = if (due == tomorrow) null else tomorrow },
+                    label = { Text("📅 Tomorrow") }
+                )
+            }
+
             Text("Priority", style = MaterialTheme.typography.labelMedium)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
