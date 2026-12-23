@@ -10,6 +10,7 @@ import dev.parth.tasks.data.Backup
 import dev.parth.tasks.data.AiClient
 import dev.parth.tasks.data.Dependencies
 import dev.parth.tasks.data.AiPrompts
+import dev.parth.tasks.data.Archive
 import dev.parth.tasks.data.LineEdit
 import dev.parth.tasks.data.list as listBackups
 import dev.parth.tasks.data.read as readBackup
@@ -50,6 +51,15 @@ enum class TaskFilter(val label: String) {
     DONE("Done")
 }
 
+enum class TaskSort(val label: String) {
+    DATE("Date"),
+    PRIORITY("Priority"),
+    TITLE("Title"),
+    PROJECT("Project")
+}
+
+/** First real project tag of a task, or a sentinel for the "no project" group. */
+
 data class UndoState(val label: String, val content: String)
 
 /** One-shot AI helpers offered in the task sheet. */
@@ -64,6 +74,7 @@ data class UiState(
     val loading: Boolean = true,
     val tasks: List<Task> = emptyList(),
     val filter: TaskFilter = TaskFilter.ALL,
+    val sort: TaskSort = TaskSort.DATE,
     val search: String = "",
     val project: String? = null,
     val sourceName: String? = null,
@@ -78,6 +89,8 @@ data class UiState(
     val aiBusy: Boolean = false,
     val aiResult: String? = null,
     val aiStatus: String? = null,
+    val briefingEnabled: Boolean = false,
+    val briefingText: String? = null,
     val aiSteps: List<String>? = null,
     val brainDumpOpen: Boolean = false,
     val brainDumpInput: String = "",
@@ -96,7 +109,9 @@ data class UiState(
     val notesLoading: Boolean = false,
     val undo: UndoState? = null,
     val backups: List<Backup>? = null,
-    val backupPreview: String? = null
+    val backupPreview: String? = null,
+    val archivedCount: Int = 0,
+    val statsOpen: Boolean = false
 ) {
     val visibleTasks: List<Task>
         get() {
@@ -115,28 +130,51 @@ data class UiState(
                         TaskFilter.DONE -> task.isCompleted
                     }
                 }
-                .filter { task -> project == null || task.tags.contains(project) }
+                .filter { task -> matchesProject(task) }
                 .filter { task ->
                     query.isEmpty() ||
                         task.title.contains(query, ignoreCase = true) ||
                         task.tags.any { it.contains(query, ignoreCase = true) }
                 }
-                .sortedWith(
-                    compareBy<Task>(
-                        { it.relevantDate ?: LocalDate.MAX },
-                        { it.priority.sortOrder },
-                        { it.lineIndex }
-                    )
-                )
                 .toList()
+                .sortedWith(comparatorFor(sort))
         }
+
+    /** A project chip matches its own tag and every nested tag (#vela -> #vela/voice). */
+    private fun matchesProject(task: Task): Boolean =
+        project == null || task.tags.any { it == project || it.startsWith("$project/") }
+
+    /** The project a task groups under: its first tag that is not the global filter or a work tag. */
+    private fun projectKey(task: Task): String =
+        task.tags.firstOrNull { it != "#todo" && it != defaultTag && it !in TasksEditor.WORK_TAGS }
+            ?: "~ No project"
+
+    private fun comparatorFor(sort: TaskSort): Comparator<Task> = when (sort) {
+        TaskSort.DATE -> compareBy({ it.relevantDate ?: LocalDate.MAX }, { it.priority.sortOrder }, { it.lineIndex })
+        TaskSort.PRIORITY -> compareBy({ it.priority.sortOrder }, { it.relevantDate ?: LocalDate.MAX }, { it.lineIndex })
+        TaskSort.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        TaskSort.PROJECT -> compareBy({ projectKey(it) }, { it.relevantDate ?: LocalDate.MAX }, { it.lineIndex })
+    }
+
+    /** Visible tasks in project groups, when sorting by project. */
+    val groupedTasks: List<Pair<String, List<Task>>>
+        get() = if (sort == TaskSort.PROJECT) visibleTasks.groupBy { projectKey(it) }.toList() else emptyList()
+
+    /** Top-level project tags (nested ones roll up), most used first. */
+    val projectRoots: List<Pair<String, Int>>
+        get() = projectTags
+            .groupingBy { it.substringBefore('/') }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
 
     /** Project tags from open tasks, most used first. */
     val projectTags: List<String>
         get() = tasks.asSequence()
             .filter { !it.isCompleted }
             .flatMap { it.tags.asSequence() }
-            .filter { it != "#todo" }
+            .filter { it != "#todo" && it != defaultTag && it !in TasksEditor.WORK_TAGS }
             .groupingBy { it }
             .eachCount()
             .entries
@@ -173,7 +211,7 @@ data class UiState(
                 TaskFilter.DONE -> task.isCompleted
             }
             matchesFilter &&
-                (project == null || task.tags.contains(project)) &&
+                matchesProject(task) &&
                 (query.isEmpty() || task.title.contains(query, true) || task.tags.any { it.contains(query, true) })
         }
     }
@@ -208,6 +246,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                     defaultTomorrow = repo.defaultTomorrow(),
                     aiEndpoint = repo.aiEndpoint(),
                     aiToken = repo.aiToken(),
+                    briefingEnabled = repo.briefingEnabled(),
                     savedFilters = savedFilters.list()
                 )
             }
@@ -254,6 +293,7 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 withContext(Dispatchers.IO) { Reminders.schedule(getApplication()) }
+                maybeRunBriefing()
             }.onFailure { e ->
                 _state.update {
                     it.copy(
@@ -283,6 +323,8 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         val project = if (it.project == tag) null else tag
         it.copy(project = project, activeSavedName = activeSavedFor(it.copy(project = project)))
     }
+
+    fun setSort(sort: TaskSort) = _state.update { it.copy(sort = sort) }
 
     private fun activeSavedFor(state: UiState): String? =
         state.savedFilters.firstOrNull {
@@ -501,25 +543,27 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
         start: LocalDate? = null,
         priority: Priority = Priority.NORMAL,
         recurrence: String? = null,
-        startWork: Boolean = false
+        startWork: Boolean = false,
+        reminder: java.time.LocalTime? = null
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val source = repo.source() ?: throw IllegalStateException("No task file selected")
+                    val line = TasksEditor.composeTask(
+                        title = title,
+                        defaultTag = repo.defaultTag(),
+                        due = due,
+                        scheduled = scheduled ?: repo.defaultNewTaskDate(),
+                        start = start,
+                        priority = priority,
+                        recurrence = recurrence,
+                        startWork = startWork
+                    )
                     repo.applyEdits(
                         source,
-                        prependLine = TasksEditor.composeTask(
-                            title = title,
-                            defaultTag = repo.defaultTag(),
-                            due = due,
-                            scheduled = scheduled ?: repo.defaultNewTaskDate(),
-                            start = start,
-                            priority = priority,
-                            recurrence = recurrence,
-                            startWork = startWork
-                        )
+                        prependLine = if (reminder != null) ReminderTime.setReminderTime(line, reminder) else line
                     )
                 }
             }.onSuccess {
@@ -621,6 +665,71 @@ class TasksViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearAiStatus() = _state.update { it.copy(aiStatus = null) }
+
+    // ---- daily briefing ----------------------------------------------------
+
+    fun setBriefingEnabled(enabled: Boolean) {
+        repo.saveBriefingEnabled(enabled)
+        _state.update { it.copy(briefingEnabled = enabled) }
+        if (!enabled) _state.update { it.copy(briefingText = null) }
+        if (enabled) maybeRunBriefing()
+    }
+
+    fun dismissBriefing() = _state.update { it.copy(briefingText = null) }
+
+    fun openStats() = _state.update { it.copy(statsOpen = true) }
+
+    fun closeStats() = _state.update { it.copy(statsOpen = false) }
+
+    // ---- archive ------------------------------------------------------------
+
+    fun loadArchiveCount() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                runCatching { Archive.archivedCount(getApplication()) }.getOrDefault(0)
+            }
+            _state.update { it.copy(archivedCount = count) }
+        }
+    }
+
+    fun archiveCompleted() {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { Archive.archiveCompleted(getApplication()) } }
+                .onSuccess { count ->
+                    _state.update {
+                        it.copy(
+                            message = if (count == 0) "Nothing to archive" else "Archived $count task(s)"
+                        )
+                    }
+                    refresh()
+                    loadArchiveCount()
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(message = e.message ?: "Archive failed") }
+                }
+        }
+    }
+
+    /** Generates the briefing at most once per day, only when enabled and the AI is configured. */
+    fun maybeRunBriefing() {
+        val state = _state.value
+        if (!state.briefingEnabled || state.aiEndpoint.isBlank()) return
+        val today = LocalDate.now()
+        if (repo.lastBriefingDate() == today) return
+        repo.saveLastBriefingDate(today)
+        viewModelScope.launch {
+            val prompt = AiPrompts.dailyBriefingPrompt(_state.value.tasks, today)
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AiClient(_state.value.aiEndpoint, _state.value.aiToken).chat(prompt)
+                }
+            }.onSuccess { answer ->
+                _state.update { it.copy(briefingText = AiPrompts.parseBriefing(answer)) }
+            }.onFailure { e ->
+                _state.update { it.copy(message = e.message ?: "Daily briefing failed") }
+            }
+        }
+    }
 
     /** Sends a tiny prompt to the configured endpoint to check it end to end. */
     fun testAiConnection() {

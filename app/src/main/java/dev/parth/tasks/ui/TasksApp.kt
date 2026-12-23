@@ -80,7 +80,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,18 +96,33 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.parth.tasks.TaskFilter
+import dev.parth.tasks.TaskSort
 import dev.parth.tasks.TasksViewModel
 import dev.parth.tasks.UiState
 import dev.parth.tasks.data.MarkdownFile
 import dev.parth.tasks.data.Dependencies
 import dev.parth.tasks.data.NotesRepository
 import dev.parth.tasks.data.SavedFilter
+import dev.parth.tasks.data.compute as computeStats
 import dev.parth.tasks.export.IcsExporter
 import dev.parth.tasks.data.Task
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 private val SHORT_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d")
+
+/** "Today", "Tomorrow", "3d late", a weekday for the next week, else "MMM d". */
+private fun relativeDateLabel(date: LocalDate, today: LocalDate): String = when {
+    date == today -> "Today"
+    date == today.plusDays(1) -> "Tomorrow"
+    date == today.minusDays(1) -> "Yesterday"
+    date.isBefore(today) -> "${ChronoUnit.DAYS.between(date, today)}d late"
+    date.isBefore(today.plusDays(7)) ->
+        date.dayOfWeek.name.take(3).lowercase().replaceFirstChar { it.uppercase() }
+    else -> date.format(SHORT_DATE)
+}
 
 @Composable
 fun TasksApp(vm: TasksViewModel = viewModel()) {
@@ -169,6 +188,11 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onDismissPreview = vm::dismissBackupPreview,
             onRestore = vm::restoreBackup
         )
+    } else if (state.statsOpen) {
+        StatsScreen(
+            stats = remember(state.tasks) { computeStats(state.tasks, LocalDate.now()) },
+            onBack = vm::closeStats
+        )
     } else if (showSettings) {
         SettingsScreen(
             state = state,
@@ -178,6 +202,8 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onRescan = vm::rescanVault,
             onDefaultTagChange = vm::setDefaultTag,
             onDefaultTomorrowChange = vm::setDefaultTomorrow,
+            onBriefingEnabledChange = vm::setBriefingEnabled,
+            onArchiveCompleted = vm::archiveCompleted,
             onAiEndpointChange = vm::setAiEndpoint,
             onAiTokenChange = vm::setAiToken,
             onTestAi = vm::testAiConnection,
@@ -194,10 +220,10 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onProject = vm::setProject,
             onToggle = vm::requestToggle,
             onOpenTask = { detailTask = it },
-            onAdd = { text, date ->
-                if (date != null) vm.createTask(title = text, due = date) else vm.addTask(text)
+            onAdd = { text, date, time ->
+                vm.createTask(title = text, due = date, reminder = time)
             },
-            onSettings = { showSettings = true },
+            onSettings = { showSettings = true; vm.loadArchiveCount() },
             onGrantAccess = grantAccess,
             onChooseVault = chooseVault,
             onChooseFile = vm::openFilePicker,
@@ -215,7 +241,12 @@ fun TasksApp(vm: TasksViewModel = viewModel()) {
             onCompleteTasks = vm::completeTasks,
             onDeleteTasks = vm::deleteTasks,
             onStartWork = vm::startWork,
-            onAutoTomorrowChange = vm::setDefaultTomorrow
+            onAutoTomorrowChange = vm::setDefaultTomorrow,
+            onSort = vm::setSort,
+            onDismissBriefing = vm::dismissBriefing,
+            onArchiveCompleted = vm::archiveCompleted,
+            onBriefingEnabledChange = vm::setBriefingEnabled,
+            onOpenStats = vm::openStats
         )
     }
 
@@ -335,7 +366,7 @@ private fun MainScreen(
     onProject: (String?) -> Unit,
     onToggle: (Task) -> Unit,
     onOpenTask: (Task) -> Unit,
-    onAdd: (String, LocalDate?) -> Unit,
+    onAdd: (String, LocalDate?, LocalTime?) -> Unit,
     onSettings: () -> Unit,
     onGrantAccess: () -> Unit,
     onChooseVault: () -> Unit,
@@ -354,7 +385,12 @@ private fun MainScreen(
     onCompleteTasks: (List<Task>) -> Unit,
     onDeleteTasks: (List<Task>) -> Unit,
     onStartWork: (Task) -> Unit,
-    onAutoTomorrowChange: (Boolean) -> Unit
+    onAutoTomorrowChange: (Boolean) -> Unit,
+    onSort: (TaskSort) -> Unit,
+    onDismissBriefing: () -> Unit,
+    onArchiveCompleted: () -> Unit,
+    onBriefingEnabledChange: (Boolean) -> Unit,
+    onOpenStats: () -> Unit
 ) {
     var calendarMode by rememberSaveable { mutableStateOf(false) }
     var boardMode by rememberSaveable { mutableStateOf(false) }
@@ -433,6 +469,22 @@ private fun MainScreen(
                             text = { Text("Weekly review") },
                             onClick = { moreMenu = false; onWeeklyReview() }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Statistics") },
+                            onClick = { moreMenu = false; onOpenStats() }
+                        )
+                        HorizontalDivider()
+                        TaskSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text("Sort: ${option.label}") },
+                                leadingIcon = {
+                                    if (state.sort == option) {
+                                        Icon(Icons.Default.Check, contentDescription = null)
+                                    }
+                                },
+                                onClick = { moreMenu = false; onSort(option) }
+                            )
+                        }
                     }
                 }
             )
@@ -465,8 +517,11 @@ private fun MainScreen(
                     onDelete = onDeleteSavedFilter,
                     onSaveCurrent = onSaveCurrentFilter
                 )
-                if (state.projectTags.isNotEmpty()) ProjectRow(state.projectTags, state.project, onProject)
+                if (state.projectRoots.isNotEmpty()) ProjectRow(state.projectRoots, state.project, onProject)
                 SearchField(state.search, onSearch)
+            }
+            state.briefingText?.let { text ->
+                BriefingCard(text = text, onDismiss = onDismissBriefing)
             }
             selection?.let { sel ->
                 SelectionActionBar(
@@ -504,41 +559,58 @@ private fun MainScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(state.visibleTasks, key = { it.lineIndex }) { task ->
-                        val selected = selection?.contains(task.lineIndex) == true
-                        SwipeableRow(
-                            onComplete = { onToggle(task) },
-                            onDelete = { pendingDelete = setOf(task.lineIndex) }
-                        ) { rowModifier ->
-                            TaskRow(
-                                task = task,
-                                onToggle = {
-                                    if (selection != null) {
-                                        selection = toggleSelection(selection!!, task.lineIndex)
-                                    } else {
-                                        onToggle(task)
-                                    }
-                                },
-                                onClick = {
-                                    if (selection != null) {
-                                        selection = toggleSelection(selection!!, task.lineIndex)
-                                    } else {
-                                        onOpenTask(task)
-                                    }
-                                },
-                                onWorkTag = { tag -> onWorkTag(task, tag) },
-                                onStartWork = { onStartWork(task) },
-                                modifier = rowModifier,
-                                blockedText = Dependencies.describe(task, state.tasks)
-                            )
+                    val groups = if (state.sort == TaskSort.PROJECT) {
+                        state.groupedTasks
+                    } else {
+                        listOf(null to state.visibleTasks)
+                    }
+                    groups.forEach { (header, groupTasks) ->
+                        if (header != null) {
+                            item(key = "header-$header") {
+                                Text(
+                                    header,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
                         }
-                        if (selected) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.primary,
-                                thickness = 2.dp
-                            )
-                        } else {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        items(groupTasks, key = { it.lineIndex }) { task ->
+                            val selected = selection?.contains(task.lineIndex) == true
+                            SwipeableRow(
+                                onComplete = { onToggle(task) },
+                                onDelete = { pendingDelete = setOf(task.lineIndex) }
+                            ) { rowModifier ->
+                                TaskRow(
+                                    task = task,
+                                    onToggle = {
+                                        if (selection != null) {
+                                            selection = toggleSelection(selection!!, task.lineIndex)
+                                        } else {
+                                            onToggle(task)
+                                        }
+                                    },
+                                    onClick = {
+                                        if (selection != null) {
+                                            selection = toggleSelection(selection!!, task.lineIndex)
+                                        } else {
+                                            onOpenTask(task)
+                                        }
+                                    },
+                                    onWorkTag = { tag -> onWorkTag(task, tag) },
+                                    onStartWork = { onStartWork(task) },
+                                    modifier = rowModifier,
+                                    blockedText = Dependencies.describe(task, state.tasks)
+                                )
+                            }
+                            if (selected) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    thickness = 2.dp
+                                )
+                            } else {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            }
                         }
                     }
                 }
@@ -604,6 +676,31 @@ private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
 }
 
 @Composable
+private fun BriefingCard(text: String, onDismiss: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp, end = 4.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Daily briefing", style = MaterialTheme.typography.labelMedium)
+                MarkdownText(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss briefing")
+            }
+        }
+    }
+}
+
+@Composable
 private fun FilterRow(selected: TaskFilter, onSelect: (TaskFilter) -> Unit, countFor: (TaskFilter) -> Int) {
     Row(
         modifier = Modifier
@@ -624,7 +721,7 @@ private fun FilterRow(selected: TaskFilter, onSelect: (TaskFilter) -> Unit, coun
 }
 
 @Composable
-private fun ProjectRow(tags: List<String>, selected: String?, onSelect: (String?) -> Unit) {
+private fun ProjectRow(tags: List<Pair<String, Int>>, selected: String?, onSelect: (String?) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -632,11 +729,11 @@ private fun ProjectRow(tags: List<String>, selected: String?, onSelect: (String?
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        tags.forEach { tag ->
+        tags.forEach { (tag, count) ->
             FilterChip(
                 selected = tag == selected,
                 onClick = { onSelect(tag) },
-                label = { Text(tag) }
+                label = { Text(if (count > 1) "$tag $count" else tag) }
             )
         }
     }
@@ -677,6 +774,7 @@ internal fun TaskRow(
     blockedText: String? = null
 ) {
     val today = LocalDate.now()
+    val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
     Row(
         modifier = modifier
@@ -693,7 +791,20 @@ internal fun TaskRow(
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(checked = task.isCompleted, onCheckedChange = { onToggle() })
+        Checkbox(
+            checked = task.isCompleted,
+            onCheckedChange = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggle()
+            },
+            modifier = Modifier.semantics {
+                contentDescription = if (task.isCompleted) {
+                    "Mark ${task.title} as not done"
+                } else {
+                    "Complete ${task.title}"
+                }
+            }
+        )
         Column(Modifier.weight(1f)) {
             Text(
                 text = task.title,
@@ -711,13 +822,13 @@ internal fun TaskRow(
                 ) {
                     task.due?.let { date ->
                         MetaChip(
-                            label = "📅 ${date.format(SHORT_DATE)}",
+                            label = "📅 ${relativeDateLabel(date, today)}",
                             color = if (!task.isCompleted && date.isBefore(today)) MaterialTheme.colorScheme.errorContainer else null
                         )
                     }
                     task.scheduled?.let { date ->
                         MetaChip(
-                            label = "⏳ ${date.format(SHORT_DATE)}",
+                            label = "⏳ ${relativeDateLabel(date, today)}",
                             color = if (!task.isCompleted && date.isBefore(today)) MaterialTheme.colorScheme.errorContainer else null
                         )
                     }
@@ -759,7 +870,7 @@ private fun MetaChip(label: String, color: Color? = null) {
 
 @Composable
 private fun QuickAddBar(
-    onAdd: (String, LocalDate?) -> Unit,
+    onAdd: (String, LocalDate?, LocalTime?) -> Unit,
     onOpenEditor: (String) -> Unit,
     knownTags: List<String>,
     autoTomorrow: Boolean,
@@ -768,11 +879,13 @@ private fun QuickAddBar(
     var text by rememberSaveable { mutableStateOf("") }
     var startWork by rememberSaveable { mutableStateOf(false) }
     var shortcutDate by remember { mutableStateOf<LocalDate?>(null) }
+    var shortcutTime by remember { mutableStateOf<LocalTime?>(null) }
     val submit = {
         if (text.isNotBlank()) {
-            onAdd(if (startWork) "${text.trim()} #working" else text, shortcutDate)
+            onAdd(if (startWork) "${text.trim()} #working" else text, shortcutDate, shortcutTime)
             text = ""
             shortcutDate = null
+            shortcutTime = null
         }
     }
     Surface(tonalElevation = 3.dp) {
@@ -781,7 +894,9 @@ private fun QuickAddBar(
             val tagMatches = tagQuery?.let { InputSuggestions.matchingTags(knownTags, it) } ?: emptyList()
             val shortcut = InputSuggestions.findDateShortcut(text)
             val chipDate = shortcutDate
-            if (tagMatches.isNotEmpty() || shortcut != null || chipDate != null) {
+            val timeShortcut = InputSuggestions.findTimeShortcut(text)
+            val chipTime = shortcutTime
+            if (tagMatches.isNotEmpty() || shortcut != null || chipDate != null || timeShortcut != null || chipTime != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -808,6 +923,21 @@ private fun QuickAddBar(
                         SuggestionChip(
                             onClick = { shortcutDate = null },
                             label = { Text("📅 ${InputSuggestions.formatDate(chipDate)} ✕") }
+                        )
+                    }
+                    if (timeShortcut != null) {
+                        SuggestionChip(
+                            onClick = {
+                                text = timeShortcut.remaining
+                                shortcutTime = timeShortcut.time
+                            },
+                            label = { Text("${timeShortcut.token} → ${timeShortcut.time}") }
+                        )
+                    }
+                    if (chipTime != null) {
+                        SuggestionChip(
+                            onClick = { shortcutTime = null },
+                            label = { Text("⏰ $chipTime ✕") }
                         )
                     }
                 }
@@ -961,6 +1091,8 @@ private fun SettingsScreen(
     onRescan: () -> Unit,
     onDefaultTagChange: (String) -> Unit,
     onDefaultTomorrowChange: (Boolean) -> Unit,
+    onBriefingEnabledChange: (Boolean) -> Unit,
+    onArchiveCompleted: () -> Unit,
     onAiEndpointChange: (String) -> Unit,
     onAiTokenChange: (String) -> Unit,
     onTestAi: () -> Unit,
@@ -1028,6 +1160,20 @@ private fun SettingsScreen(
                 }
                 Switch(checked = state.defaultTomorrow, onCheckedChange = onDefaultTomorrowChange)
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Daily briefing", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Short AI summary of today's list, once a day (needs the AI endpoint)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = state.briefingEnabled, onCheckedChange = onBriefingEnabledChange)
+            }
 
             HorizontalDivider()
             Text("AI", style = MaterialTheme.typography.titleMedium)
@@ -1074,6 +1220,13 @@ private fun SettingsScreen(
                 detail = null,
                 action = "Open backups",
                 onClick = onOpenBackups
+            )
+            SettingsRow(
+                label = "Archive completed",
+                value = "${state.archivedCount} task(s) in the archive file",
+                detail = "Moves done and cancelled tasks to \"<task file> Archive.md\"",
+                action = "Archive",
+                onClick = onArchiveCompleted
             )
             SettingsRow(
                 label = "Calendar export",

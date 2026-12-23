@@ -92,6 +92,20 @@ class VaultRepository(private val context: Context) {
         prefs.edit().putString(KEY_AI_TOKEN, value).apply()
     }
 
+    fun briefingEnabled(): Boolean = prefs.getBoolean(KEY_BRIEFING_ENABLED, false)
+
+    fun saveBriefingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BRIEFING_ENABLED, enabled).apply()
+    }
+
+    /** Last day a briefing was generated, so it runs once per day. */
+    fun lastBriefingDate(): java.time.LocalDate? =
+        prefs.getString(KEY_BRIEFING_LAST, null)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+
+    fun saveLastBriefingDate(date: java.time.LocalDate) {
+        prefs.edit().putString(KEY_BRIEFING_LAST, date.toString()).apply()
+    }
+
     fun saveVault(uri: Uri, name: String?) {
         context.contentResolver.takePersistableUriPermission(
             uri,
@@ -262,5 +276,7 @@ class VaultRepository(private val context: Context) {
         const val KEY_DEFAULT_TOMORROW = "default_tomorrow"
         const val KEY_AI_ENDPOINT = "ai_endpoint"
         const val KEY_AI_TOKEN = "ai_token"
+        const val KEY_BRIEFING_ENABLED = "briefing_enabled"
+        const val KEY_BRIEFING_LAST = "briefing_last_date"
     }
 }

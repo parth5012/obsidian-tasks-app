@@ -172,6 +172,28 @@ object AiPrompts {
             .take(10)
             .toList()
 
+    // ---- daily briefing ---------------------------------------------------
+
+    /** Short "what matters today" briefing from the current task list. */
+    fun dailyBriefingPrompt(tasks: List<Task>, today: LocalDate): String = buildString {
+        appendLine("You are a personal assistant. Write a very short daily briefing for this todo list.")
+        appendLine("Today is $today (${today.dayOfWeek}).")
+        val open = tasks.filter { !it.isCompleted }
+        taskSection(
+            "Overdue",
+            open.filter { it.relevantDate?.isBefore(today) == true }
+        )
+        taskSection("Due today", open.filter { it.relevantDate == today })
+        taskSection("Working", open.filter { it.tags.contains("#working") })
+        taskSection("Upcoming (7 days)", open.filter { it.relevantDate?.isAfter(today) == true && it.relevantDate!!.isBefore(today.plusDays(8)) })
+        appendLine()
+        appendLine("Reply with at most 3 short bullets: what to do first, what is at risk, what can wait.")
+        appendLine("Start each line with \"- \". No heading, no intro, no closing.")
+    }
+
+    fun parseBriefing(answer: String): String =
+        stripFences(answer).replace("\r\n", "\n").trim()
+
     // ---- helpers ----------------------------------------------------------
 
     private fun StringBuilder.taskSection(heading: String, tasks: List<Task>) {
